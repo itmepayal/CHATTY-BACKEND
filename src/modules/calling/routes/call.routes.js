@@ -11,6 +11,10 @@ import {
   callIceServersLimiter,
   callDeleteLimiter,
 } from "../../../middlewares/rateLimit/call-rate-limit.middleware.js";
+import {
+  requireAiEnabled,
+  requireCallsEnabled,
+} from "../../../middlewares/feature-flags.middleware.js";
 
 const router = Router();
 
@@ -71,6 +75,7 @@ router.delete(
 router.get(
   "/ice-servers",
   authMiddleware,
+  requireCallsEnabled,
   callIceServersLimiter,
   callController.getIceServers,
 );
@@ -90,6 +95,8 @@ router.patch(
 router.post(
   "/translate",
   authMiddleware,
+  requireCallsEnabled,
+  requireAiEnabled,
   callController.translateCaption,
 );
 

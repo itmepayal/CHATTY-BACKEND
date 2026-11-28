@@ -18,6 +18,7 @@ import {
 import { createGroupCallRecord } from "../services/group-call.service.js";
 import { socketLimiter } from "../../../infrastructure/socket/socket-rate-limit.js";
 import { SOCKET_RATE_LIMITS } from "../../../shared/constants/rate-limit.constants.js";
+import { getPlatformSettings } from "../../admin/settings/settings.service.js";
 
 const MAX_PARTICIPANTS = CALL_LIMITS.MAX_GROUP_CALL_PARTICIPANTS;
 const RING_TIMEOUT_MS = CALL_LIMITS.GROUP_RING_TIMEOUT_MS;
@@ -29,6 +30,16 @@ export const isUserInGroupCall = (userId) => userGroup.has(String(userId));
 
 export const getActiveGroupCall = (groupId) =>
   calls.get(String(groupId)) || null;
+
+export const getActiveGroupCallsSnapshot = () =>
+  Array.from(calls.values()).map((c) => ({
+    callId: c.callId,
+    groupId: String(c.groupId),
+    type: c.type,
+    startedBy: String(c.startedBy),
+    startedAt: c.startedAt ? new Date(c.startedAt).toISOString() : null,
+    participantCount: c.participants ? c.participants.size : 0,
+  }));
 
 const isId = (id) => mongoose.Types.ObjectId.isValid(id);
 
@@ -147,6 +158,21 @@ export const terminateGroupCallByGroup = (
   }
 };
 
+export const terminateAllActiveGroupCalls = async (
+  io,
+  reason = "calls-disabled-by-admin",
+) => {
+  const snapshot = Array.from(calls.values());
+  let terminated = 0;
+  for (const call of snapshot) {
+    if (io) {
+      await finishCall(io, call, { status: CALL_STATUS.CANCELLED, reason });
+      terminated += 1;
+    }
+  }
+  return terminated;
+};
+
 export const evictMemberFromGroupCall = (
   io,
   groupId,
@@ -174,6 +200,15 @@ export function registerGroupCallHandlers(io, socket) {
   socket.on(CALL_SOCKET_EVENTS.GCALL_START, async (payload, ack) => {
     const reply = typeof ack === "function" ? ack : () => {};
     try {
+      const platformSettings = await getPlatformSettings();
+      if (platformSettings?.callsEnabled === false) {
+        return reply({
+          ok: false,
+          reason: "calls-disabled",
+          message: "Audio and video calling is currently disabled.",
+        });
+      }
+
       const { groupId, type } = payload || {};
       if (!isId(groupId) || !["audio", "video"].includes(type)) {
         return reply({ ok: false, reason: "invalid" });
@@ -271,6 +306,15 @@ export function registerGroupCallHandlers(io, socket) {
   socket.on(CALL_SOCKET_EVENTS.GCALL_JOIN, async (payload, ack) => {
     const reply = typeof ack === "function" ? ack : () => {};
     try {
+      const platformSettings = await getPlatformSettings();
+      if (platformSettings?.callsEnabled === false) {
+        return reply({
+          ok: false,
+          reason: "calls-disabled",
+          message: "Audio and video calling is currently disabled.",
+        });
+      }
+
       const gid = String(payload?.groupId || "");
       if (!isId(gid)) return reply({ ok: false, reason: "invalid" });
 
@@ -403,7 +447,9 @@ export function registerGroupCallHandlers(io, socket) {
     });
   });
 
-  socket.on(CALL_SOCKET_EVENTS.GCALL_SIGNAL, ({ callId, to, data } = {}) => {
+  socket.on(CALL_SOCKET_EVENTS.GCALL_SIGNAL, async ({ callId, to, data } = {}) => {
+    const platformSettings = await getPlatformSettings().catch(() => null);
+    if (platformSettings?.callsEnabled === false) return;
     const call = myCall(callId);
     if (!call || !data || !to || String(to) === userId) return;
 
@@ -503,8 +549,19 @@ export function registerGroupCallHandlers(io, socket) {
     reply({ ok: true });
   });
 
-  socket.on(CALL_SOCKET_EVENTS.GCALL_CAPTION, ({ callId, text, isFinal, sourceLang } = {}, ack) => {
+  socket.on(CALL_SOCKET_EVENTS.GCALL_CAPTION, async ({ callId, text, isFinal, sourceLang } = {}, ack) => {
     const reply = typeof ack === "function" ? ack : () => {};
+    const platformSettings = await getPlatformSettings().catch(() => null);
+    if (platformSettings?.callsEnabled === false) {
+      return reply({ ok: false, reason: "calls-disabled" });
+    }
+    if (platformSettings?.aiAssistantEnabled === false) {
+      return reply({
+        ok: false,
+        reason: "ai-disabled",
+        message: "AI Assistant features are currently disabled by platform administrators.",
+      });
+    }
     const call = myCall(callId);
     if (!call) return reply({ ok: false, reason: "not-found" });
 

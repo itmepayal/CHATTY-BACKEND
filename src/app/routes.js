@@ -17,12 +17,16 @@ import giftRoutes from "../modules/gifts/routes/gift.routes.js";
 import storyRoutes from "../modules/stories/routes/story.routes.js";
 import badgeRoutes from "../modules/badges/routes/badge.routes.js";
 import stickerRoutes from "../modules/stickers/routes/sticker.routes.js";
+import adminRoutes from "../modules/admin/routes/admin.routes.js";
+import { getPublicPlatformSettings } from "../modules/admin/settings/admin-settings.controller.js";
 
 const router = Router();
 
 router.get("/health", (req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
 });
+
+router.get("/settings/public", getPublicPlatformSettings);
 
 router.use("/auth", authRoutes);
 router.use("/users", userRoutes);
@@ -46,5 +50,6 @@ router.use("/badges", badgeRoutes);
 router.use("/v1/badges", badgeRoutes);
 router.use("/v1/users", userRoutes);
 router.use("/stickers", stickerRoutes);
+router.use("/admin", adminRoutes);
 
 export default router;

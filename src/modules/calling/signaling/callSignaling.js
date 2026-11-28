@@ -24,6 +24,7 @@ import {
 } from "./webrtc-validator.js";
 import { createCallRecord } from "../services/call.service.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
+import { getPlatformSettings } from "../../admin/settings/settings.service.js";
 
 const RING_TIMEOUT_MS = CALL_RING_TIMEOUT_MS || CALL_LIMITS.RING_TIMEOUT_MS;
 
@@ -54,6 +55,45 @@ function checkTargetCooldown(callerId, targetId) {
 export const isUserInCall = (userId) => userCall.has(String(userId));
 
 export const getActiveCall = (callId) => calls.get(String(callId)) || null;
+
+export const getActiveCallsSnapshot = () =>
+  Array.from(calls.values()).map((c) => ({
+    callId: c.callId,
+    callerId: String(c.callerId),
+    receiverId: String(c.receiverId),
+    type: c.type,
+    state: c.state,
+    startedAt: c.startedAt ? new Date(c.startedAt).toISOString() : null,
+    answeredAt: c.answeredAt ? new Date(c.answeredAt).toISOString() : null,
+  }));
+
+export const terminateActiveCallByAdmin = async (
+  io,
+  callId,
+  reason = "terminated-by-admin",
+) => {
+  const call = calls.get(String(callId));
+  if (!call) return false;
+  await finishCall(io, String(callId), {
+    status: CALL_STATUS.CANCELLED,
+    endedBy: null,
+    reason,
+  });
+  return true;
+};
+
+export const terminateAllActiveCalls = async (
+  io,
+  reason = "calls-disabled-by-admin",
+) => {
+  const activeIds = Array.from(calls.keys());
+  let terminated = 0;
+  for (const id of activeIds) {
+    const ok = await terminateActiveCallByAdmin(io, id, reason);
+    if (ok) terminated += 1;
+  }
+  return terminated;
+};
 
 export const calculateActiveDurationSec = (call) => {
   if (!call || !call.answeredAt) return 0;
@@ -462,6 +502,15 @@ export function registerCallHandlers(
     safeHandler(CALL_SOCKET_EVENTS.CALL_INVITE, async (payload, ack) => {
       const reply = typeof ack === "function" ? ack : () => {};
       try {
+        const platformSettings = await getPlatformSettings();
+        if (platformSettings?.callsEnabled === false) {
+          return reply({
+            ok: false,
+            reason: "calls-disabled",
+            message: "Audio and video calling is currently disabled.",
+          });
+        }
+
         const to = payload?.to ? String(payload.to) : null;
         const type = payload?.type;
 
@@ -621,6 +670,14 @@ export function registerCallHandlers(
     CALL_SOCKET_EVENTS.CALL_ACCEPT,
     safeHandler(CALL_SOCKET_EVENTS.CALL_ACCEPT, async (payload, ack) => {
       const reply = typeof ack === "function" ? ack : () => {};
+      const platformSettings = await getPlatformSettings();
+      if (platformSettings?.callsEnabled === false) {
+        return reply({
+          ok: false,
+          reason: "calls-disabled",
+          message: "Audio and video calling is currently disabled.",
+        });
+      }
       const callId = payload?.callId;
 
       if (
@@ -1156,8 +1213,10 @@ export function registerCallHandlers(
 
   socket.on(
     CALL_SOCKET_EVENTS.CALL_OFFER,
-    safeHandler(CALL_SOCKET_EVENTS.CALL_OFFER, (payload) => {
+    safeHandler(CALL_SOCKET_EVENTS.CALL_OFFER, async (payload) => {
       if (!payload || typeof payload !== "object") return;
+      const platformSettings = await getPlatformSettings().catch(() => null);
+      if (platformSettings?.callsEnabled === false) return;
       const { callId, offer } = payload;
 
       if (
@@ -1188,8 +1247,10 @@ export function registerCallHandlers(
 
   socket.on(
     CALL_SOCKET_EVENTS.CALL_ANSWER,
-    safeHandler(CALL_SOCKET_EVENTS.CALL_ANSWER, (payload) => {
+    safeHandler(CALL_SOCKET_EVENTS.CALL_ANSWER, async (payload) => {
       if (!payload || typeof payload !== "object") return;
+      const platformSettings = await getPlatformSettings().catch(() => null);
+      if (platformSettings?.callsEnabled === false) return;
       const { callId, answer } = payload;
 
       if (
@@ -1220,8 +1281,10 @@ export function registerCallHandlers(
 
   socket.on(
     CALL_SOCKET_EVENTS.CALL_ICE,
-    safeHandler(CALL_SOCKET_EVENTS.CALL_ICE, (payload) => {
+    safeHandler(CALL_SOCKET_EVENTS.CALL_ICE, async (payload) => {
       if (!payload || typeof payload !== "object") return;
+      const platformSettings = await getPlatformSettings().catch(() => null);
+      if (platformSettings?.callsEnabled === false) return;
       const { callId, candidate } = payload;
 
       if (
@@ -1319,8 +1382,19 @@ export function registerCallHandlers(
 
   socket.on(
     CALL_SOCKET_EVENTS.CALL_CAPTION,
-    safeHandler(CALL_SOCKET_EVENTS.CALL_CAPTION, (payload, ack) => {
+    safeHandler(CALL_SOCKET_EVENTS.CALL_CAPTION, async (payload, ack) => {
       const reply = typeof ack === "function" ? ack : () => {};
+      const platformSettings = await getPlatformSettings().catch(() => null);
+      if (platformSettings?.callsEnabled === false) {
+        return reply({ ok: false, reason: "calls-disabled" });
+      }
+      if (platformSettings?.aiAssistantEnabled === false) {
+        return reply({
+          ok: false,
+          reason: "ai-disabled",
+          message: "AI Assistant features are currently disabled by platform administrators.",
+        });
+      }
       const { callId, text, isFinal, sourceLang } = payload || {};
 
       if (

@@ -50,11 +50,26 @@ const GroupSchema = new mongoose.Schema(
 
     keyRotationPending: { type: Boolean, default: false },
     keyVersion: { type: Number, default: 0 },
+
+    status: {
+      type: String,
+      enum: ["active", "suspended"],
+      default: "active",
+      index: true,
+    },
+    suspendedReason: { type: String, default: null, maxlength: 500 },
+    suspendedAt: { type: Date, default: null },
+    suspendedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
   },
   { timestamps: true },
 );
 
 GroupSchema.index({ "members.userId": 1, lastMessageAt: -1 });
+GroupSchema.index({ status: 1, createdAt: -1 });
 
 const Group = mongoose.model("Group", GroupSchema);
 

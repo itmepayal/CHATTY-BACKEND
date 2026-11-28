@@ -62,6 +62,9 @@ router
   .route("/2fa/verify-login")
   .post(twoFaLimiter, twoFactorController.verifyLogin2FA);
 router
+  .route("/2fa/enroll-admin-mfa")
+  .post(twoFaLimiter, twoFactorController.enrollAdminMfa);
+router
   .route("/2fa/disable")
   .post(authMiddleware, twoFaLimiter, twoFactorController.disable2FA);
 router

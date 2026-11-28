@@ -418,6 +418,12 @@ const options = {
 const swaggerSpec = swaggerJSDoc(options);
 
 export const setupSwagger = (app) => {
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.SWAGGER_ENABLED !== "true"
+  ) {
+    return;
+  }
   app.use(
     "/api-docs",
     swaggerUi.serve,

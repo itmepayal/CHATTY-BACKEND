@@ -3,7 +3,10 @@ import User from "../modules/users/models/users.model.js";
 import Session from "../modules/auth/models/session.model.js";
 import ApiError from "../shared/errors/api-error.js";
 import { StatusCodes } from "http-status-codes";
-import { accessToken, AUTH_MESSAGES } from "../modules/auth/constants/auth.constants.js";
+import {
+  accessToken,
+  AUTH_MESSAGES,
+} from "../modules/auth/constants/auth.constants.js";
 
 const authMiddleware = async (req, res, next) => {
   try {
@@ -67,11 +70,14 @@ const authMiddleware = async (req, res, next) => {
       );
     }
 
-    if (user.status === "suspended") {
-      throw new ApiError(
-        StatusCodes.FORBIDDEN,
-        AUTH_MESSAGES.ACCOUNT_SUSPENDED,
-      );
+    if (user.status && user.status !== "active") {
+      const msg =
+        user.status === "banned"
+          ? AUTH_MESSAGES.ACCOUNT_BANNED
+          : user.status === "deactivated"
+            ? AUTH_MESSAGES.ACCOUNT_DEACTIVATED
+            : AUTH_MESSAGES.ACCOUNT_SUSPENDED;
+      throw new ApiError(StatusCodes.FORBIDDEN, msg);
     }
 
     if (decoded.tokenVersion === undefined) {
@@ -92,6 +98,7 @@ const authMiddleware = async (req, res, next) => {
     }
 
     const { tokenVersion: _tv, ...safeUser } = user;
+    safeUser.id = String(safeUser._id);
 
     req.sessionId = decoded.sessionId || null;
     req.user = safeUser;

@@ -323,9 +323,16 @@ export const adminDeleteGift = async (req, res, next) => {
 export const adminCreditCoins = async (req, res, next) => {
   try {
     const { userId, amount, reason } = req.body;
+    const numericAmount = Number(amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0 || !Number.isInteger(numericAmount)) {
+      return res.status(StatusCodes.BAD_REQUEST).json({
+        success: false,
+        message: "Amount must be a positive whole number.",
+      });
+    }
     const wallet = await walletService.creditCoins({
       userId,
-      amount: Number(amount),
+      amount: numericAmount,
       type: "admin_credit",
       metadata: { reason: reason || "Admin credit adjustment" },
     });
@@ -335,7 +342,7 @@ export const adminCreditCoins = async (req, res, next) => {
         new ApiResponse(
           StatusCodes.OK,
           wallet,
-          `Successfully credited ${amount} coins.`,
+          `Successfully credited ${numericAmount} coins.`,
         ),
       );
   } catch (err) {

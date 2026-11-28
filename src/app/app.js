@@ -11,6 +11,7 @@ import {
 } from "../middlewares/errorHandler.middleware.js";
 import { setupSwagger } from "../config/swagger.js";
 import { corsOriginValidator } from "../shared/constants/app.constants.js";
+import { enforceMaintenanceMode } from "../middlewares/maintenance.middleware.js";
 
 // Trust reverse proxy (Render, Cloudflare, etc.)
 app.set("trust proxy", 1);
@@ -50,8 +51,8 @@ app.use("/public", express.static(publicDir));
 app.use("/upload", express.static(path.join(publicDir, "upload")));
 app.use("/uploads", express.static(path.join(publicDir, "upload")));
 
-app.use("/api/v1", router);
-app.use("/api", router);
+app.use("/api/v1", enforceMaintenanceMode, router);
+app.use("/api", enforceMaintenanceMode, router);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

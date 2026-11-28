@@ -1,12 +1,21 @@
 import Report from "../models/report.model.js";
 import { toObjectId } from "../../../shared/utils/object-id.util.js";
+import { emitAdminEvent } from "../../admin/socket/admin.socket.js";
 
 export const create = async (data, options = {}) => {
+  let created;
   if (options.session) {
     const [doc] = await Report.create([data], { session: options.session });
-    return doc;
+    created = doc;
+  } else {
+    created = await Report.create(data);
   }
-  return Report.create(data);
+  emitAdminEvent("admin:moderation", "admin:report:created", {
+    reportId: String(created._id),
+    reason: created.reason,
+    status: created.status,
+  });
+  return created;
 };
 
 export const exists = async (filter, options = {}) => {

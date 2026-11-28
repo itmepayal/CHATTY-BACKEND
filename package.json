@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node ./src/index.js",
     "dev": "nodemon ./src/index.js",
-    "test": "node --test --test-concurrency=1"
+    "test": "node --test --test-concurrency=1",
+    "admin:rbac:migrate": "node ./scripts/migrate-admin-rbac.js",
+    "admin:rbac:verify": "node ./scripts/migrate-admin-rbac.js --verify"
   },
   "keywords": [],
   "author": "",

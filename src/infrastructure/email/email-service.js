@@ -212,3 +212,29 @@ export function openAppPageHtml(deepLink) {
   </body>
 </html>`;
 }
+
+export async function sendAdminInvitationEmail(
+  toEmail,
+  { inviteUrl, inviterEmail, roles = [], expiresHours = 48 },
+) {
+  const resend = getResend();
+  const safeRoles = Array.isArray(roles) ? roles.join(", ") : "admin";
+  const { error } = await resend.emails.send({
+    from: FROM,
+    to: toEmail,
+    subject: "You are invited as a Chatty Administrator",
+    html: `<div style="font-family:sans-serif;padding:24px;">
+      <h2>Chatty Administrative Invitation</h2>
+      <p><strong>${inviterEmail}</strong> has invited you to join the Chatty Admin Console with roles: <strong>${safeRoles}</strong>.</p>
+      <p>This link expires in ${expiresHours} hours and can only be accepted once.</p>
+      <p><a href="${inviteUrl}" style="display:inline-block;padding:12px 24px;background:#7c3aed;color:#fff;border-radius:8px;text-decoration:none;">Accept Admin Invitation</a></p>
+    </div>`,
+    text: `You have been invited by ${inviterEmail} as a Chatty Administrator (${safeRoles}). Accept within ${expiresHours}h: ${inviteUrl}`,
+  });
+
+  if (error) {
+    throw new Error(
+      `Admin invitation email delivery failed: ${error.message ?? JSON.stringify(error)}`,
+    );
+  }
+}

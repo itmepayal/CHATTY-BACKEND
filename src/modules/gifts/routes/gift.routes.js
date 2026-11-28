@@ -3,14 +3,28 @@ import authMiddleware from "../../../middlewares/auth.middleware.js";
 import * as giftController from "../controllers/gift.controller.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { StatusCodes } from "http-status-codes";
+import { auditOnSuccess } from "../../admin/middleware/admin-audit-hook.middleware.js";
+import {
+  userHasAnyPermission,
+  getNormalizedUserAdminRoles,
+  isAdminAccount,
+} from "../../admin/rbac/permission.service.js";
+import { PERMISSIONS } from "../../admin/rbac/permissions.registry.js";
 
 const router = Router();
 
 const requireAdmin = (req, res, next) => {
-  if (req.user?.role !== "admin") {
+  if (!isAdminAccount(req.user) || req.user?.status !== "active") {
     throw new ApiError(
       StatusCodes.FORBIDDEN,
       "Administrative privileges required.",
+    );
+  }
+  const roles = getNormalizedUserAdminRoles(req.user);
+  if (roles.length > 0 && !userHasAnyPermission(req.user, PERMISSIONS.GIFTS_MANAGE)) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Missing permission (gifts.manage).",
     );
   }
   next();
@@ -53,29 +67,33 @@ router.post("/:idOrSlug/favorite", authMiddleware, giftController.toggleFavorite
 router.get("/:idOrSlug", giftController.getGift);
 
 // Admin Marketplace Management
-router.post("/admin", authMiddleware, requireAdmin, giftController.adminCreateGift);
+router.post("/admin", authMiddleware, requireAdmin, auditOnSuccess("gift.create", "gift"), giftController.adminCreateGift);
 router.patch(
   "/admin/:id",
   authMiddleware,
   requireAdmin,
+  auditOnSuccess("gift.update", "gift"),
   giftController.adminUpdateGift,
 );
 router.delete(
   "/admin/:id",
   authMiddleware,
   requireAdmin,
+  auditOnSuccess("gift.delete", "gift"),
   giftController.adminDeleteGift,
 );
 router.post(
   "/admin/credit-wallet",
   authMiddleware,
   requireAdmin,
+  auditOnSuccess("wallet.credit", "gift"),
   giftController.adminCreditCoins,
 );
 router.post(
   "/admin/wallet/credit",
   authMiddleware,
   requireAdmin,
+  auditOnSuccess("wallet.credit", "gift"),
   giftController.adminCreditCoins,
 );
 

@@ -12,7 +12,11 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../shared/errors/api-error.js";
-import { VIS, ONLINE_VIS, STATUS_VIS } from "../../privacy/constants/privacy.constants.js";
+import {
+  VIS,
+  ONLINE_VIS,
+  STATUS_VIS,
+} from "../../privacy/constants/privacy.constants.js";
 
 export { VIS, ONLINE_VIS, STATUS_VIS };
 
@@ -217,6 +221,86 @@ const UserSchema = new mongoose.Schema(
       index: true,
     },
 
+    adminRole: {
+      type: String,
+      enum: [
+        null,
+        "super_admin",
+        "admin",
+        "user_admin",
+        "moderator",
+        "support_admin",
+        "ai_ops_admin",
+        "security_admin",
+        "analytics_viewer",
+      ],
+      default: null,
+      index: true,
+    },
+
+    adminPermissions: {
+      type: [String],
+      default: [],
+    },
+
+    adminRoles: {
+      type: [String],
+      enum: [
+        "super_admin",
+        "admin",
+        "user_admin",
+        "moderator",
+        "support_admin",
+        "ai_ops_admin",
+        "security_admin",
+        "analytics_viewer",
+      ],
+      default: [],
+      index: true,
+    },
+
+    adminPermissionDenials: {
+      type: [String],
+      default: [],
+    },
+
+    adminAuthorizationVersion: {
+      type: Number,
+      default: 0,
+    },
+
+    adminActivatedAt: {
+      type: Date,
+      default: null,
+    },
+
+    adminActivatedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    adminDeactivatedAt: {
+      type: Date,
+      default: null,
+    },
+
+    adminDeactivatedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    lastAdminLoginAt: {
+      type: Date,
+      default: null,
+    },
+
+    twoFactorEnrolledAt: {
+      type: Date,
+      default: null,
+    },
+
     featuredBadge: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Badge",
@@ -231,10 +315,37 @@ const UserSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["active", "suspended", "deactivated"],
+      enum: ["active", "suspended", "deactivated", "banned"],
       default: "active",
       alias: "accountStatus",
       index: true,
+    },
+
+    statusReason: {
+      type: String,
+      default: null,
+      maxlength: 500,
+    },
+
+    statusUpdatedAt: {
+      type: Date,
+      default: null,
+    },
+
+    statusUpdatedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    lastLoginAt: {
+      type: Date,
+      default: null,
+    },
+
+    failedLoginCount: {
+      type: Number,
+      default: 0,
     },
 
     showOnlineStatus: {
@@ -614,6 +725,44 @@ const UserSchema = new mongoose.Schema(
 
 UserSchema.index({ blockedUsers: 1 });
 UserSchema.index({ fullName: 1 });
+UserSchema.index({ createdAt: -1 });
+UserSchema.index({ lastSeen: -1 });
+UserSchema.index({ role: 1, status: 1, adminRoles: 1 });
+
+UserSchema.pre("validate", function (next) {
+  if (Array.isArray(this.adminRoles)) {
+    this.adminRoles = Array.from(new Set(this.adminRoles));
+  }
+  if (Array.isArray(this.adminPermissions)) {
+    this.adminPermissions = Array.from(new Set(this.adminPermissions));
+  }
+  if (Array.isArray(this.adminPermissionDenials)) {
+    this.adminPermissionDenials = Array.from(
+      new Set(this.adminPermissionDenials),
+    );
+  }
+
+  if (this.role === "user") {
+    if (Array.isArray(this.adminRoles) && this.adminRoles.length > 0) {
+      return next(new Error("Normal users cannot hold adminRoles."));
+    }
+    this.adminRole = null;
+  }
+
+  if (
+    Array.isArray(this.adminRoles) &&
+    this.adminRoles.includes("super_admin") &&
+    this.adminRoles.length > 1
+  ) {
+    return next(
+      new Error(
+        "super_admin role is exclusive and cannot be combined with other roles.",
+      ),
+    );
+  }
+
+  next();
+});
 
 UserSchema.pre("save", async function (next) {
   if (!this.isModified("password")) return next();
@@ -670,11 +819,14 @@ UserSchema.statics.generateToken = async function (id, sessionId) {
     throw new ApiError(StatusCodes.UNAUTHORIZED, "User not found.");
   }
 
-  if (user.status === "suspended") {
-    throw new ApiError(
-      StatusCodes.FORBIDDEN,
-      "Your account has been suspended. Please contact support.",
-    );
+  if (user.status !== "active") {
+    const statusMsg =
+      user.status === "banned"
+        ? "Your account has been permanently banned. Please contact support."
+        : user.status === "deactivated"
+          ? "Your account has been deactivated. Please contact support."
+          : "Your account has been suspended. Please contact support.";
+    throw new ApiError(StatusCodes.FORBIDDEN, statusMsg);
   }
 
   const tokenVer = user.tokenVersion ?? 0;

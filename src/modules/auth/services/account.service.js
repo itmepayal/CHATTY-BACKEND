@@ -262,6 +262,19 @@ export const deleteUserAccount = async ({
   await validateDeletion2FA({ user, code, useRecoveryCode });
   clearFail(user._id);
 
+  await cleanupUserAccountResources(user);
+};
+
+export const forceDeleteUserByAdmin = async (userId) => {
+  const user = await userRepository.findById(userId);
+  if (!user) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
+  }
+  await cleanupUserAccountResources(user);
+};
+
+const cleanupUserAccountResources = async (user) => {
+  const userId = user._id;
   const avatarPublicId = user.avatar?.public_id;
 
   const { deletedGroupIds, deletedGroupAvatars, notices } =
@@ -465,6 +478,7 @@ export const deleteAccount = deleteUserAccount;
 const accountService = {
   deleteAccount,
   deleteUserAccount,
+  forceDeleteUserByAdmin,
 };
 
 export default accountService;

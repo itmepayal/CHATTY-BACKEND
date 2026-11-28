@@ -5,10 +5,11 @@ import upload, {
   autoCleanupMulterOnFailure,
 } from "../../../middlewares/multer.middleware.js";
 import * as storyController from "../controllers/story.controller.js";
+import { requireStoriesEnabled } from "../../../middlewares/feature-flags.middleware.js";
 
 const router = express.Router();
 
-router.use(authMiddleware);
+router.use(authMiddleware, requireStoriesEnabled);
 
 // Story Feed & User Stories
 router.get("/feed", storyController.getStoryFeed);

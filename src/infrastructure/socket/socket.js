@@ -22,6 +22,8 @@ import {
   isUserInGroupCall,
 } from "../../modules/calling/signaling/groupCallSignaling.js";
 import { registerLocationHandlers } from "../../modules/messaging/utils/locationSharing.js";
+import { registerAdminSocketNamespace } from "../../modules/admin/socket/admin.socket.js";
+import { getPlatformSettings } from "../../modules/admin/settings/settings.service.js";
 
 const app = express();
 const server = http.createServer(app);
@@ -168,6 +170,11 @@ const parseCookies = (header = "") => {
 
 io.use(async (socket, next) => {
   try {
+    const platformSettings = await getPlatformSettings();
+    if (platformSettings?.maintenanceMode) {
+      return next(new Error("MAINTENANCE_MODE"));
+    }
+
     const cookies = parseCookies(socket.handshake.headers?.cookie);
     const authHeader = socket.handshake.headers?.authorization;
     const token =
@@ -222,11 +229,11 @@ io.use(async (socket, next) => {
       return next(new Error("Unauthorized: User not found"));
     }
 
-    if (user.status === "suspended") {
+    if (user.status && user.status !== "active") {
       console.error(
-        `[socket] Connection rejected: User ${decoded.id} account suspended`,
+        `[socket] Connection rejected: User ${decoded.id} account ${user.status}`,
       );
-      return next(new Error("Forbidden: Account suspended"));
+      return next(new Error(`Forbidden: Account ${user.status}`));
     }
 
     if (decoded.tokenVersion === undefined) {
@@ -683,6 +690,34 @@ io.on("connection", (socket) => {
   );
 
   socket.on(
+    "ai:call:caption",
+    safeHandler("ai:call:caption", async (payload, ack) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+      const platformSettings = await getPlatformSettings();
+      if (platformSettings?.aiAssistantEnabled === false) {
+        const errPayload = {
+          code: "FEATURE_DISABLED",
+          feature: "aiAssistantEnabled",
+          message: "AI Assistant features are currently disabled by platform administrators.",
+        };
+        socket.emit("ai:error", errPayload);
+        return reply({ ok: false, ...errPayload });
+      }
+      const { callId, text, isFinal } = payload || {};
+      if (!callId || !text) return;
+      io.to(`call:${callId}`).emit("ai:call:caption", {
+        callId,
+        speakerId: userId,
+        speakerName: socket.data.fullName,
+        text,
+        isFinal: Boolean(isFinal),
+        timestamp: new Date().toISOString(),
+      });
+      reply({ ok: true });
+    }),
+  );
+
+  socket.on(
     "typing",
     safeHandler("typing", async (payload) => {
       const to = payload?.to;
@@ -901,5 +936,7 @@ io.on("connection", (socket) => {
     }
   })();
 });
+
+registerAdminSocketNamespace(io, onlineUsers);
 
 export { app, server, io };

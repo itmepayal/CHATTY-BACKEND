@@ -4,13 +4,24 @@ import upload from "../../../middlewares/multer.middleware.js";
 import * as stickerController from "../controllers/sticker.controller.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { StatusCodes } from "http-status-codes";
+import { auditOnSuccess } from "../../admin/middleware/admin-audit-hook.middleware.js";
+import {
+  userHasAnyPermission,
+  getNormalizedUserAdminRoles,
+  isAdminAccount,
+} from "../../admin/rbac/permission.service.js";
+import { PERMISSIONS } from "../../admin/rbac/permissions.registry.js";
 
 const router = Router();
 
 // Middleware to verify admin privileges
 const requireAdmin = (req, _res, next) => {
-  if (req.user?.role !== "admin") {
+  if (!isAdminAccount(req.user) || req.user?.status !== "active") {
     throw new ApiError(StatusCodes.FORBIDDEN, "Admin privileges required.");
+  }
+  const roles = getNormalizedUserAdminRoles(req.user);
+  if (roles.length > 0 && !userHasAnyPermission(req.user, PERMISSIONS.STICKERS_MANAGE)) {
+    throw new ApiError(StatusCodes.FORBIDDEN, "Missing permission (stickers.manage).");
   }
   next();
 };
@@ -67,11 +78,11 @@ router.get("/creators/my-packs", authMiddleware, stickerController.getMyCreatorP
 router.get("/creator/packs", authMiddleware, stickerController.getMyCreatorPacks);
 
 // Admin moderation & analytics & asset integrity
-router.get("/integrity", authMiddleware, stickerController.getStickerAssetIntegrityReport);
+router.get("/integrity", authMiddleware, requireAdmin, stickerController.getStickerAssetIntegrityReport);
 router.get("/admin/integrity", authMiddleware, requireAdmin, stickerController.getStickerAssetIntegrityReport);
 router.get("/admin/analytics", authMiddleware, requireAdmin, stickerController.adminGetMarketplaceAnalytics);
-router.post("/admin/categories", authMiddleware, requireAdmin, stickerController.adminCreateCategory);
+router.post("/admin/categories", authMiddleware, requireAdmin, auditOnSuccess("sticker.category_create", "sticker"), stickerController.adminCreateCategory);
 router.get("/admin/pending", authMiddleware, requireAdmin, stickerController.adminGetPendingPacks);
-router.post("/admin/packs/:packId/status", authMiddleware, requireAdmin, stickerController.adminUpdatePackStatus);
+router.post("/admin/packs/:packId/status", authMiddleware, requireAdmin, auditOnSuccess("sticker.pack_status", "sticker"), stickerController.adminUpdatePackStatus);
 
 export default router;

@@ -52,6 +52,32 @@ export const verifyLogin2FA = asyncHandler(async (req, res) => {
   ).send(res);
 });
 
+export const enrollAdminMfa = asyncHandler(async (req, res) => {
+  const { user, accessToken, refreshToken, recoveryCodes } =
+    await twoFactorService.completeAdminMfaEnrollment({
+      enrollmentToken: req.body.enrollmentToken,
+      code: req.body.code,
+      userAgent: req.headers["user-agent"],
+      ip: getIp(req),
+    });
+
+  setAuthCookies(res, accessToken, refreshToken);
+
+  return new ApiResponse(
+    StatusCodes.OK,
+    buildAuthUserPayload(
+      user,
+      { accessToken, refreshToken },
+      {
+        twoFactorEnabled: true,
+        loginAlerts: user.loginAlerts,
+        recoveryCodes,
+      },
+    ),
+    "Mandatory administrator MFA enrolled and verified.",
+  ).send(res);
+});
+
 export const disable2FA = asyncHandler(async (req, res) => {
   await twoFactorService.disable2FA({
     userId: req.user._id,
@@ -82,6 +108,7 @@ const twoFactorController = {
   setup2FA,
   enable2FA,
   verifyLogin2FA,
+  enrollAdminMfa,
   disable2FA,
   regenerateRecoveryCodes,
 };

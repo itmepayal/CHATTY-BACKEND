@@ -1,2 +1,12 @@
-export * from "./ai.service.js";
-export { default as aiService } from "./ai.service.js";
+export * from "./aiAssistant.service.js";
+export * from "./smartReply.service.js";
+export * from "./aiWriting.service.js";
+export * from "./aiTranslation.service.js";
+export * from "./aiSummary.service.js";
+export * from "./aiImage.service.js";
+export * from "./aiVoice.service.js";
+export * from "./aiModeration.service.js";
+export * from "./aiSearch.service.js";
+export * from "./aiProductivity.service.js";
+export * from "./aiCall.service.js";
+export * from "./aiUsage.service.js";

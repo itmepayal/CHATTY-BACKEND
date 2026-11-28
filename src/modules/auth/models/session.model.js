@@ -18,6 +18,8 @@ const SessionSchema = new mongoose.Schema(
     location: { type: String, default: "Location unavailable" },
     lastActivity: { type: Date, default: Date.now },
     revoked: { type: Boolean, default: false, index: true },
+    adminAuthorizationVersion: { type: Number, default: null },
+    mfaVerifiedAt: { type: Date, default: null },
     expiresAt: {
       type: Date,
       default: () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
