@@ -5,19 +5,20 @@ import {
   validateCallHistoryQuery,
   validateGroupIdParam,
 } from "../validations/call.validation.js";
+import { requireCallsEnabled } from "../../../middlewares/feature-flags.middleware.js";
 
 const router = Router();
 
+router.use(authMiddleware, requireCallsEnabled);
+
 router.get(
   "/history",
-  authMiddleware,
   validateCallHistoryQuery,
   groupCallController.getMyGroupCalls,
 );
 
 router.get(
   "/group/:id",
-  authMiddleware,
   validateGroupIdParam,
   validateCallHistoryQuery,
   groupCallController.getGroupCallHistory,

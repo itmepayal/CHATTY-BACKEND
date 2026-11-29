@@ -846,7 +846,7 @@ def main():
                 "isPopular": (idx % 3 == 0) or price < 50,
                 "isTrending": (idx % 4 == 0) or rarity == "legendary",
                 "isLimitedEdition": cid == "seasonal-limited" or idx >= len(items) - 5,
-                "isNew": idx >= len(items) - 8,
+                "isNewArrival": idx >= len(items) - 8,
                 "isActive": True,
                 "displayOrder": idx + 1,
                 "rarity": rarity,

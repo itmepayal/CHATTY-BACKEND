@@ -98,9 +98,10 @@ const GiftSchema = new mongoose.Schema(
       default: false,
       index: true,
     },
-    isNew: {
+    isNewArrival: {
       type: Boolean,
       default: true,
+      index: true,
     },
     isActive: {
       type: Boolean,

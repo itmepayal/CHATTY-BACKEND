@@ -4,6 +4,26 @@ import { GIFTS, GIFT_CATEGORIES } from "../data/gifts-catalog.data.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { StatusCodes } from "http-status-codes";
 
+function normalizeGiftFlagAliases(input = {}) {
+  if (!input || typeof input !== "object") return input;
+  const normalized = { ...input };
+  if (
+    Object.prototype.hasOwnProperty.call(normalized, "isNew") &&
+    normalized.isNewArrival === undefined
+  ) {
+    normalized.isNewArrival = Boolean(normalized.isNew);
+  }
+  delete normalized.isNew;
+  return normalized;
+}
+
+const NEW_ARRIVAL_FILTER = {
+  $or: [
+    { isNewArrival: true },
+    { isNewArrival: { $exists: false }, isNew: true },
+  ],
+};
+
 /**
  * Retrieves paginated, filtered, and sorted gift catalog from DB.
  */
@@ -51,8 +71,14 @@ export const getGiftCatalog = async (query = {}, currentUserId = null) => {
   if (query.isLimitedEdition === "true" || query.isLimitedEdition === true) {
     filter.isLimitedEdition = true;
   }
-  if (query.isNew === "true" || query.isNew === true) {
-    filter.isNew = true;
+  if (
+    query.isNewArrival === "true" ||
+    query.isNewArrival === true ||
+    query.isNew === "true" ||
+    query.isNew === true
+  ) {
+    filter.$and = filter.$and || [];
+    filter.$and.push(NEW_ARRIVAL_FILTER);
   }
 
   // Rarity filter
@@ -170,7 +196,7 @@ export const getFeaturedGifts = async () => {
     Gift.find({ isActive: true, isPopular: true }).limit(8).lean(),
     Gift.find({ isActive: true, isLimitedEdition: true }).limit(8).lean(),
     Gift.find({ isActive: true, isPremium: true }).limit(8).lean(),
-    Gift.find({ isActive: true, isNew: true }).limit(8).lean(),
+    Gift.find({ isActive: true, ...NEW_ARRIVAL_FILTER }).limit(8).lean(),
     Gift.find({ isActive: true, rarity: { $in: ["epic", "legendary"] } }).limit(8).lean(),
   ]);
 
@@ -247,7 +273,7 @@ export const findGiftByIdOrSlug = async (idOrSlug) => {
           isPopular: Boolean(catalogItem.isPopular),
           isTrending: Boolean(catalogItem.isTrending),
           isLimitedEdition: Boolean(catalogItem.isLimitedEdition),
-          isNew: Boolean(catalogItem.isNew),
+          isNewArrival: Boolean(catalogItem.isNewArrival ?? catalogItem.isNew),
           isActive: catalogItem.isActive !== false,
           displayOrder: catalogItem.displayOrder || 0,
           rarity: catalogItem.rarity || "common",
@@ -277,13 +303,14 @@ export const getGiftByIdOrSlug = async (idOrSlug) => {
  * Admin: Creates a new gift entry in the catalog.
  */
 export const createGift = async (data) => {
-  if (!data.name || !data.category || !data.coinPrice) {
+  const payload = normalizeGiftFlagAliases(data);
+  if (!payload.name || !payload.category || !payload.coinPrice) {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       "Name, category, and coinPrice are required.",
     );
   }
-  const slug = (data.slug || data.name)
+  const slug = (payload.slug || payload.name)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
@@ -294,7 +321,7 @@ export const createGift = async (data) => {
   }
 
   const gift = await Gift.create({
-    ...data,
+    ...payload,
     slug,
   });
 
@@ -310,10 +337,11 @@ export const updateGift = async (idOrSlug, updates) => {
     throw new ApiError(StatusCodes.NOT_FOUND, "Gift not found.");
   }
 
+  const normalizedUpdates = normalizeGiftFlagAliases(updates);
   // Prevent modifying slug
-  delete updates.slug;
+  delete normalizedUpdates.slug;
 
-  Object.assign(gift, updates);
+  Object.assign(gift, normalizedUpdates);
   await gift.save();
 
   return formatGift(gift);
@@ -391,6 +419,10 @@ export const getUserFavorites = async (userId) => {
  */
 export const formatGift = (doc) => {
   if (!doc) return null;
+  const isNewArrival =
+    doc.isNewArrival !== undefined
+      ? Boolean(doc.isNewArrival)
+      : Boolean(doc.isNew);
   return {
     id: String(doc._id || doc.id),
     _id: String(doc._id || doc.id),
@@ -412,7 +444,8 @@ export const formatGift = (doc) => {
     isPopular: Boolean(doc.isPopular),
     isTrending: Boolean(doc.isTrending),
     isLimitedEdition: Boolean(doc.isLimitedEdition),
-    isNew: Boolean(doc.isNew),
+    isNewArrival,
+    isNew: isNewArrival,
     isActive: Boolean(doc.isActive),
     displayOrder: doc.displayOrder || 0,
     rarity: doc.rarity || "common",
@@ -455,7 +488,7 @@ export const ensureDefaultGiftsSeeded = async () => {
             isPopular: item.isPopular,
             isTrending: item.isTrending,
             isLimitedEdition: item.isLimitedEdition,
-            isNew: item.isNew,
+            isNewArrival: Boolean(item.isNewArrival ?? item.isNew),
             isActive: item.isActive !== false,
             displayOrder: item.displayOrder,
             rarity: item.rarity,

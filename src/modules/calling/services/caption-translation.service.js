@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { geminiApiKey } from "../../../shared/constants/app.constants.js";
+import { assertServiceFeatureEnabled } from "../../../middlewares/feature-flags.middleware.js";
 
 const SUPPORTED_LANGUAGES = {
   en: "English",
@@ -88,6 +89,8 @@ const FALLBACK_DICTIONARY = {
  * @returns {Promise<{ translatedText: string, provider: string }>}
  */
 export async function translateCaption(text, sourceLang = "en", targetLang = "es") {
+  await assertServiceFeatureEnabled("ai");
+
   if (!text || typeof text !== "string") {
     return { translatedText: "", provider: "noop" };
   }

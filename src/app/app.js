@@ -16,8 +16,8 @@ import { enforceMaintenanceMode } from "../middlewares/maintenance.middleware.js
 // Trust reverse proxy (Render, Cloudflare, etc.)
 app.set("trust proxy", 1);
 
-// Lightweight health check endpoint for Render keep-alive and uptime monitoring
-app.get("/health", (req, res) => {
+// Health, liveness, and readiness endpoints for Render / Kubernetes uptime monitoring
+app.get(["/health", "/healthz", "/live", "/livez", "/ready", "/readyz"], (req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
 });
 
@@ -34,6 +34,9 @@ app.use(
       "X-Refresh-Token",
       "x-refresh-token",
       "X-Chat-Unlock-Token",
+      "Cache-Control",
+      "Pragma",
+      "Expires",
     ],
   }),
 );

@@ -905,7 +905,7 @@ def build_catalog():
                 "isPopular": is_popular,
                 "isTrending": is_trending,
                 "isLimitedEdition": is_limited,
-                "isNew": is_new,
+                "isNewArrival": is_new,
                 "isActive": True,
                 "displayOrder": total_count + 1,
                 "rarity": rarity,

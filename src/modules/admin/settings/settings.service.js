@@ -4,11 +4,27 @@ import SystemSetting from "./system-setting.model.js";
 import {
   ALLOWED_SETTING_KEYS,
   PUBLIC_SETTING_KEYS,
+  SCHEDULE_MAX_MS,
   SETTINGS_CACHE_TTL_MS,
   SETTINGS_DEFAULTS,
 } from "./settings.constants.js";
 import { recordAuditLog } from "../audit/services/admin-audit.service.js";
 import { emitAdminEvent } from "../socket/admin.socket.js";
+
+const SCHEDULE_DATE_KEYS = new Set(["maintenanceEndAt", "registrationReopenAt"]);
+
+function toIsoOrNull(val) {
+  if (!val) return null;
+  const date = val instanceof Date ? val : new Date(val);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function getTimeOrNull(val) {
+  if (!val) return null;
+  const date = val instanceof Date ? val : new Date(val);
+  const ms = date.getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
 
 let cachedSettings = null;
 let cachedAt = 0;
@@ -18,6 +34,19 @@ export function invalidateSettingsCache() {
   cachedAt = 0;
 }
 
+export const LEGACY_UNSET_FIELDS = Object.freeze({ maintenanceEstimatedReturn: "" });
+
+export async function migrateLegacyPlatformSettings() {
+  const res = await SystemSetting.collection.updateMany(
+    { key: "global" },
+    { $unset: LEGACY_UNSET_FIELDS },
+  );
+  if (res?.modifiedCount > 0) {
+    invalidateSettingsCache();
+  }
+  return res;
+}
+
 export function extractPublicPlatformSettings(settingsDoc) {
   const src = settingsDoc || SETTINGS_DEFAULTS;
   const out = {};
@@ -25,6 +54,18 @@ export function extractPublicPlatformSettings(settingsDoc) {
     out[key] =
       src[key] !== undefined ? src[key] : SETTINGS_DEFAULTS[key] ?? null;
   }
+  out.maintenanceEndAt = toIsoOrNull(out.maintenanceEndAt);
+  out.registrationReopenAt = toIsoOrNull(out.registrationReopenAt);
+  out.version = out.configVersion;
+  out.maintenance = {
+    enabled: Boolean(out.maintenanceMode),
+    message: out.maintenanceMessage,
+    endAt: out.maintenanceEndAt,
+  };
+  out.registration = {
+    open: out.registrationEnabled !== false,
+    reopenAt: out.registrationReopenAt,
+  };
   return out;
 }
 
@@ -86,8 +127,77 @@ export async function getPlatformSettings({
 }
 
 export async function getPublicPlatformSettings() {
-  const settings = await getPlatformSettings();
+  const settings = await getPlatformSettings({ fresh: true });
   return extractPublicPlatformSettings(settings);
+}
+
+export async function emitPlatformSettingsEvents({
+  updated,
+  updatedKeys = [],
+  maintenanceTurnedOn = false,
+  callsTurnedOff = false,
+  onCallsDisabled = null,
+} = {}) {
+  let socketIo = null;
+  try {
+    ({ io: socketIo } = await import("../../../infrastructure/socket/socket.js"));
+  } catch {}
+
+  if (callsTurnedOff && typeof onCallsDisabled === "function") {
+    await Promise.resolve(onCallsDisabled(socketIo)).catch((err) => {
+      console.error("[settings] Call teardown error:", err?.message || err);
+    });
+  }
+
+  const publicPayload = extractPublicPlatformSettings(updated);
+
+  try {
+    emitAdminEvent("admin:global", "admin:settings:updated", {
+      updatedKeys,
+      configVersion: updated?.configVersion ?? null,
+    });
+  } catch {}
+
+  try {
+    if (socketIo && typeof socketIo.emit === "function") {
+      socketIo.emit("platform:settings_updated", publicPayload);
+      socketIo.emit("platform:settings:updated", publicPayload);
+      socketIo.emit("platform:public-settings-updated", publicPayload);
+      if (maintenanceTurnedOn) {
+        const disconnectTimer = setTimeout(() => {
+          try {
+            // Disconnect only non-admin "/" sockets without closing underlying transport
+            for (const [, sock] of socketIo.of("/").sockets) {
+              if (sock.data?.isAdmin !== true) {
+                sock.disconnect(false);
+              }
+            }
+          } catch {}
+        }, 150);
+        if (typeof disconnectTimer.unref === "function") disconnectTimer.unref();
+      }
+    }
+  } catch {}
+}
+
+function normalizeSchedulePatchDate(key, rawValue) {
+  if (rawValue === null || rawValue === "") return null;
+  const parsed = rawValue instanceof Date ? new Date(rawValue.getTime()) : new Date(rawValue);
+  const ms = parsed.getTime();
+  if (Number.isNaN(ms)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, `${key} must be a valid ISO date.`);
+  }
+  const now = Date.now();
+  if (ms <= now) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, `${key} must be in the future.`);
+  }
+  if (ms > now + SCHEDULE_MAX_MS) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `${key} cannot be more than 30 days in the future.`,
+    );
+  }
+  return parsed;
 }
 
 export async function updatePlatformSettings({
@@ -123,6 +233,13 @@ export async function updatePlatformSettings({
         previousSnapshot[key] = prevQuota;
         newSnapshot[key] = nextQuota;
       }
+    } else if (SCHEDULE_DATE_KEYS.has(key)) {
+      const normalizedDate = normalizeSchedulePatchDate(key, val);
+      setObj[key] = normalizedDate;
+      if (getTimeOrNull(current?.[key]) !== getTimeOrNull(normalizedDate)) {
+        previousSnapshot[key] = toIsoOrNull(current?.[key]);
+        newSnapshot[key] = toIsoOrNull(normalizedDate);
+      }
     } else {
       const normalizedVal =
         key === "maintenanceMessage" && val === ""
@@ -136,19 +253,107 @@ export async function updatePlatformSettings({
     }
   }
 
+  const nextRegistrationEnabled =
+    setObj.registrationEnabled !== undefined
+      ? Boolean(setObj.registrationEnabled)
+      : current?.registrationEnabled !== false;
+  const nextMaintenanceMode =
+    setObj.maintenanceMode !== undefined
+      ? Boolean(setObj.maintenanceMode)
+      : Boolean(current?.maintenanceMode);
+
+  // Reject explicit non-null schedule timestamps that contradict the resulting toggle state.
+  if (
+    nextRegistrationEnabled === true &&
+    patch.registrationReopenAt !== undefined &&
+    setObj.registrationReopenAt !== null
+  ) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "registrationReopenAt can only be set when public user registration is disabled.",
+    );
+  }
+  if (
+    nextMaintenanceMode === false &&
+    patch.maintenanceEndAt !== undefined &&
+    setObj.maintenanceEndAt !== null
+  ) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "maintenanceEndAt can only be set when maintenance mode is active.",
+    );
+  }
+
+  // Clear orphaned schedules automatically when an admin manually reopens or ends maintenance.
+  if (nextRegistrationEnabled === true && current?.registrationReopenAt != null) {
+    setObj.registrationReopenAt = null;
+    previousSnapshot.registrationReopenAt = toIsoOrNull(current.registrationReopenAt);
+    newSnapshot.registrationReopenAt = null;
+  }
+  if (nextMaintenanceMode === false && current?.maintenanceEndAt != null) {
+    setObj.maintenanceEndAt = null;
+    previousSnapshot.maintenanceEndAt = toIsoOrNull(current.maintenanceEndAt);
+    newSnapshot.maintenanceEndAt = null;
+  }
+
+  const expectedVersionRaw = patch.configVersion ?? patch.version;
+  const expectedVersion =
+    typeof expectedVersionRaw === "number" && Number.isInteger(expectedVersionRaw)
+      ? expectedVersionRaw
+      : null;
+
+  if (expectedVersion !== null && (current?.configVersion ?? 1) !== expectedVersion) {
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      "Settings were modified by another administrator. Please refresh and try again.",
+      "VERSION_CONFLICT",
+    );
+  }
+
+  const maintenanceTurnedOn =
+    !current?.maintenanceMode && patch.maintenanceMode === true;
   const callsTurnedOff =
     Boolean(current?.callsEnabled !== false) && patch.callsEnabled === false;
 
-  const updated = await SystemSetting.findOneAndUpdate(
-    { key: "global" },
-    {
-      $set: setObj,
-      $inc: { configVersion: 1 },
-    },
-    { new: true, upsert: true, setDefaultsOnInsert: true },
-  )
-    .populate("updatedBy", "fullName email")
-    .lean();
+  const filter =
+    expectedVersion !== null
+      ? { key: "global", configVersion: expectedVersion }
+      : { key: "global" };
+
+  let updated;
+  try {
+    updated = await SystemSetting.findOneAndUpdate(
+      filter,
+      {
+        $set: setObj,
+        $inc: { configVersion: 1 },
+      },
+      {
+        new: true,
+        upsert: expectedVersion === null,
+        setDefaultsOnInsert: true,
+      },
+    )
+      .populate("updatedBy", "fullName email")
+      .lean();
+  } catch (err) {
+    if (err?.code === 11000 && expectedVersion !== null) {
+      throw new ApiError(
+        StatusCodes.CONFLICT,
+        "Settings were modified by another administrator. Please refresh and try again.",
+        "VERSION_CONFLICT",
+      );
+    }
+    throw err;
+  }
+
+  if (!updated && expectedVersion !== null) {
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      "Settings were modified by another administrator. Please refresh and try again.",
+      "VERSION_CONFLICT",
+    );
+  }
 
   invalidateSettingsCache();
 
@@ -168,31 +373,22 @@ export async function updatePlatformSettings({
     },
   });
 
-  let socketIo = null;
-  try {
-    ({ io: socketIo } = await import("../../../infrastructure/socket/socket.js"));
-  } catch {}
+  await emitPlatformSettingsEvents({
+    updated,
+    updatedKeys: Object.keys(newSnapshot),
+    maintenanceTurnedOn,
+    callsTurnedOff,
+    onCallsDisabled,
+  });
 
-  if (callsTurnedOff && typeof onCallsDisabled === "function") {
-    await Promise.resolve(onCallsDisabled(socketIo)).catch((err) => {
-      console.error("[settings] Call teardown error:", err?.message || err);
-    });
+  try {
+    const { armPlatformSettingsScheduler } = await import(
+      "./settings-scheduler.service.js"
+    );
+    armPlatformSettingsScheduler(updated);
+  } catch (err) {
+    console.error("[settings] Scheduler arm error:", err?.message || err);
   }
-
-  const publicPayload = extractPublicPlatformSettings(updated);
-
-  try {
-    emitAdminEvent("admin:global", "admin:settings:updated", {
-      updatedKeys: Object.keys(newSnapshot),
-      configVersion: updated?.configVersion ?? null,
-    });
-  } catch {}
-
-  try {
-    if (socketIo && typeof socketIo.emit === "function") {
-      socketIo.emit("platform:settings:updated", publicPayload);
-    }
-  } catch {}
 
   return updated;
 }

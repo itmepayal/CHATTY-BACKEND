@@ -10,6 +10,23 @@ import {
 } from "../constants/ai.constants.js";
 import { sanitizeText } from "../utils/ai-validators.js";
 import { runLocalCorrection, runLocalRewrite, runLocalHinglish } from "./local-linguistic.provider.js";
+import { assertServiceFeatureEnabled } from "../../../middlewares/feature-flags.middleware.js";
+
+const activeAiControllers = new Set();
+
+export function trackAiAbortController(controller) {
+  activeAiControllers.add(controller);
+  return () => activeAiControllers.delete(controller);
+}
+
+export function abortActiveAiRequests() {
+  for (const controller of activeAiControllers) {
+    try {
+      controller.abort(new Error("AI_DISABLED_BY_ADMIN"));
+    } catch {}
+  }
+  activeAiControllers.clear();
+}
 
 let aiClient = null;
 
@@ -53,6 +70,8 @@ export const generateGeminiContent = async ({
   jsonMode = false,
   config = {},
 }) => {
+  await assertServiceFeatureEnabled("ai");
+
   const ai = getGeminiClient();
   if (!ai && !testGenerateContentOverride) {
     throw new Error(AI_ERROR_MESSAGES.SERVICE_UNCONFIGURED);
@@ -67,8 +86,10 @@ export const generateGeminiContent = async ({
 
   for (const model of MODELS) {
     for (let attempt = 1; attempt <= AI_ATTEMPTS_PER_MODEL; attempt++) {
+      await assertServiceFeatureEnabled("ai");
       if (Date.now() >= deadlineMs) break;
       const controller = new AbortController();
+      activeAiControllers.add(controller);
       const remaining = Math.max(0, deadlineMs - Date.now());
       const timer = setTimeout(() => controller.abort(), remaining);
 
@@ -91,12 +112,15 @@ export const generateGeminiContent = async ({
           },
         });
         clearTimeout(timer);
+        activeAiControllers.delete(controller);
 
         const output = sanitizeText(response?.text ?? "");
         if (!output) throw new Error("Empty response from AI provider.");
         return output;
       } catch (error) {
         clearTimeout(timer);
+        activeAiControllers.delete(controller);
+        if (error?.code === "FEATURE_DISABLED") throw error;
         lastError = error;
         await sleep(400 * 2 ** (attempt - 1));
       }

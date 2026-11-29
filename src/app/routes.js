@@ -22,7 +22,7 @@ import { getPublicPlatformSettings } from "../modules/admin/settings/admin-setti
 
 const router = Router();
 
-router.get("/health", (req, res) => {
+router.get(["/health", "/healthz", "/live", "/livez", "/ready", "/readyz"], (req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
 });
 

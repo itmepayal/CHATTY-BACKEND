@@ -43,11 +43,14 @@ export const register = async ({
   userAgent,
   ip,
 }) => {
-  const platformSettings = await getPlatformSettings({ fresh: true });
-  if (platformSettings?.registrationEnabled === false) {
+  const platformSettings = await getPlatformSettings({
+    fresh: true,
+    failClosedSecurity: true,
+  });
+  if (!platformSettings || platformSettings.registrationEnabled !== true) {
     const err = new ApiError(
       StatusCodes.FORBIDDEN,
-      "Public user registration is currently disabled by platform administrators.",
+      "New user registration is currently disabled.",
     );
     err.errorCode = "REGISTRATION_DISABLED";
     throw err;

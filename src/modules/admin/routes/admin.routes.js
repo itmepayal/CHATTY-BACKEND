@@ -448,6 +448,14 @@ router.get(
   requireAdminPermission([PERMISSIONS.SETTINGS_READ, PERMISSIONS.SETTINGS_UPDATE]),
   settingsController.getSystemSettings,
 );
+router.put(
+  "/settings",
+  adminSensitiveActionRateLimiter,
+  requireAdminPermission(PERMISSIONS.SETTINGS_UPDATE),
+  requireRecentMfa,
+  validate(settingsController.updateSettingsSchema, "body"),
+  settingsController.updateSystemSettings,
+);
 router.patch(
   "/settings",
   adminSensitiveActionRateLimiter,

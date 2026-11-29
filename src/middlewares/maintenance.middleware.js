@@ -8,6 +8,11 @@ import { getPlatformSettings } from "../modules/admin/settings/settings.service.
  */
 export const MAINTENANCE_EXEMPT_PREFIXES = Object.freeze([
   "/health",
+  "/healthz",
+  "/ready",
+  "/readyz",
+  "/live",
+  "/livez",
   "/admin",
   "/settings/public",
   "/auth/logout",
@@ -31,15 +36,33 @@ export const enforceMaintenanceMode = async (req, res, next) => {
       return next();
     }
 
-    return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+    let maintenanceEndAtIso = null;
+    if (settings.maintenanceEndAt) {
+      const endDate = new Date(settings.maintenanceEndAt);
+      const endMs = endDate.getTime();
+      if (Number.isFinite(endMs)) {
+        maintenanceEndAtIso = endDate.toISOString();
+        const remainingSec = Math.ceil((endMs - Date.now()) / 1000);
+        if (remainingSec > 0) {
+          res.set("Retry-After", String(remainingSec));
+        }
+      }
+    }
+
+    const payload = {
       success: false,
       statusCode: StatusCodes.SERVICE_UNAVAILABLE,
       code: "MAINTENANCE_MODE",
       maintenanceMode: true,
       message:
         settings.maintenanceMessage ||
-        "Chatty is undergoing scheduled maintenance. Please try again shortly.",
-    });
+        "Chatty is temporarily unavailable due to scheduled maintenance.",
+    };
+    if (maintenanceEndAtIso) {
+      payload.maintenanceEndAt = maintenanceEndAtIso;
+    }
+
+    return res.status(StatusCodes.SERVICE_UNAVAILABLE).json(payload);
   } catch (err) {
     return next(err);
   }

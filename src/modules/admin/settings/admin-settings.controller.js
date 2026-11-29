@@ -8,8 +8,16 @@ import { terminateAllActiveGroupCalls } from "../../calling/signaling/groupCallS
 
 export { updateSettingsSchema };
 
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+  Pragma: "no-cache",
+  Expires: "0",
+  "Surrogate-Control": "no-store",
+};
+
 export const getPublicPlatformSettings = asyncHandler(async (_req, res) => {
   const settings = await settingsService.getPublicPlatformSettings();
+  res.set(NO_STORE_HEADERS);
   return new ApiResponse(
     StatusCodes.OK,
     { settings },
@@ -22,6 +30,7 @@ export const getSystemSettings = asyncHandler(async (_req, res) => {
     fresh: true,
     populateActor: true,
   });
+  res.set(NO_STORE_HEADERS);
 
   return new ApiResponse(
     StatusCodes.OK,

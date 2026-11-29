@@ -24,6 +24,10 @@ import {
 import { registerLocationHandlers } from "../../modules/messaging/utils/locationSharing.js";
 import { registerAdminSocketNamespace } from "../../modules/admin/socket/admin.socket.js";
 import { getPlatformSettings } from "../../modules/admin/settings/settings.service.js";
+import {
+  isAdminAccount,
+  validateUserRoleInvariants,
+} from "../../modules/admin/rbac/permission.service.js";
 
 const app = express();
 const server = http.createServer(app);
@@ -171,9 +175,6 @@ const parseCookies = (header = "") => {
 io.use(async (socket, next) => {
   try {
     const platformSettings = await getPlatformSettings();
-    if (platformSettings?.maintenanceMode) {
-      return next(new Error("MAINTENANCE_MODE"));
-    }
 
     const cookies = parseCookies(socket.handshake.headers?.cookie);
     const authHeader = socket.handshake.headers?.authorization;
@@ -184,6 +185,9 @@ io.use(async (socket, next) => {
       socket.handshake.query?.token;
 
     if (!token) {
+      if (platformSettings?.maintenanceMode) {
+        return next(new Error("MAINTENANCE_MODE"));
+      }
       console.error(
         `[socket] Connection rejected: No auth token provided in handshake auth, headers, or cookies. Remote: ${socket.handshake.address}`,
       );
@@ -194,6 +198,9 @@ io.use(async (socket, next) => {
     try {
       decoded = jwt.verify(token, accessTokenSecret);
     } catch (err) {
+      if (platformSettings?.maintenanceMode) {
+        return next(new Error("MAINTENANCE_MODE"));
+      }
       console.error(
         `[socket] Connection rejected: Token verification failed (${err.message})`,
       );
@@ -206,6 +213,9 @@ io.use(async (socket, next) => {
         .lean();
 
       if (!session || session.revoked || session.expiresAt < new Date()) {
+        if (platformSettings?.maintenanceMode) {
+          return next(new Error("MAINTENANCE_MODE"));
+        }
         console.error(
           `[socket] Connection rejected: Session ${decoded.sessionId} revoked or expired`,
         );
@@ -221,7 +231,7 @@ io.use(async (socket, next) => {
     }
 
     const user = await User.findById(decoded.id)
-      .select("fullName tokenVersion status")
+      .select("fullName tokenVersion status role adminRole adminRoles")
       .lean();
 
     if (!user) {
@@ -253,9 +263,17 @@ io.use(async (socket, next) => {
       return next(new Error("Unauthorized: Token version invalidated"));
     }
 
+    const isAdmin =
+      isAdminAccount(user) && validateUserRoleInvariants(user).valid;
+
+    if (platformSettings?.maintenanceMode && !isAdmin) {
+      return next(new Error("MAINTENANCE_MODE"));
+    }
+
     socket.data.userId = String(decoded.id);
     socket.data.fullName = user.fullName || decoded.fullName;
     socket.data.sessionId = decoded.sessionId || null;
+    socket.data.isAdmin = isAdmin;
 
     next();
   } catch (err) {
@@ -620,6 +638,30 @@ export const refreshPrivacy = async (userId) => {
 
 io.on("connection", (socket) => {
   const userId = socket.data.userId;
+
+  socket.use(async (_packet, next) => {
+    try {
+      if (socket.data?.isAdmin === true) {
+        return next();
+      }
+      const platformSettings = await getPlatformSettings();
+      if (platformSettings?.maintenanceMode) {
+        socket.emit("platform:settings_updated", {
+          maintenanceMode: true,
+          maintenanceMessage: platformSettings.maintenanceMessage,
+          maintenanceEndAt: platformSettings.maintenanceEndAt
+            ? new Date(platformSettings.maintenanceEndAt).toISOString()
+            : null,
+        });
+        const err = new Error("MAINTENANCE_MODE");
+        socket.disconnect(false);
+        return next(err);
+      }
+      return next();
+    } catch {
+      return next();
+    }
+  });
 
   console.log("[socket] connected:", userId, socket.id);
 

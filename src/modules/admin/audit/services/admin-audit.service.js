@@ -51,6 +51,7 @@ export const sanitizeAuditMetadata = (value, depth = 0) => {
 export const recordAuditLog = async ({
   req = null,
   actor = null,
+  actorLabel = null,
   action,
   targetType,
   targetId = null,
@@ -63,10 +64,12 @@ export const recordAuditLog = async ({
 }) => {
   const actorUser = actor || req?.user || null;
   const actorId = actorUser?._id || actorUser?.id || null;
-  const actorEmail = actorUser?.email || null;
-  const actorRole = actorUser
-    ? resolveAdminRole(actorUser) || actorUser.role || null
-    : "system";
+  const actorEmail = actorUser?.email || actorLabel || null;
+  const actorRole = actorLabel
+    ? String(actorLabel)
+    : actorUser
+      ? resolveAdminRole(actorUser) || actorUser.role || null
+      : "system";
 
   return AdminAuditLog.create({
     actorId,

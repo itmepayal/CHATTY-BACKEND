@@ -1,5 +1,10 @@
 import mongoose from "mongoose";
-import { SETTINGS_DEFAULTS, GROUP_CAP_MIN, GROUP_CAP_MAX, MAINTENANCE_BANNER_MAX_LENGTH } from "./settings.constants.js";
+import {
+  SETTINGS_DEFAULTS,
+  GROUP_CAP_MIN,
+  GROUP_CAP_MAX,
+  MAINTENANCE_BANNER_MAX_LENGTH,
+} from "./settings.constants.js";
 
 const SystemSettingSchema = new mongoose.Schema(
   {
@@ -18,9 +23,17 @@ const SystemSettingSchema = new mongoose.Schema(
       maxlength: MAINTENANCE_BANNER_MAX_LENGTH,
       default: SETTINGS_DEFAULTS.maintenanceMessage,
     },
+    maintenanceEndAt: {
+      type: Date,
+      default: null,
+    },
     registrationEnabled: {
       type: Boolean,
       default: SETTINGS_DEFAULTS.registrationEnabled,
+    },
+    registrationReopenAt: {
+      type: Date,
+      default: null,
     },
     aiAssistantEnabled: {
       type: Boolean,

@@ -21,6 +21,8 @@ import {
 } from "../utils/ai-validators.js";
 import { parseStructuredGrammar } from "../utils/ai-parsers.js";
 import buildChatContents from "../utils/ai-chat-contents.js";
+import { assertServiceFeatureEnabled } from "../../../middlewares/feature-flags.middleware.js";
+import { trackAiAbortController } from "../providers/gemini.provider.js";
 
 let aiClient = null;
 
@@ -150,6 +152,8 @@ export const callAI = async (
   jsonParam = false,
   configParam = {},
 ) => {
+  await assertServiceFeatureEnabled("ai");
+
   let systemPrompt;
   let input;
   let jsonMode = false;
@@ -176,8 +180,10 @@ export const callAI = async (
 
   for (const model of MODELS) {
     for (let attempt = 1; attempt <= AI_ATTEMPTS_PER_MODEL; attempt++) {
+      await assertServiceFeatureEnabled("ai");
       if (Date.now() >= deadlineMs) break;
       const controller = new AbortController();
+      const untrack = trackAiAbortController(controller);
       const remaining = Math.max(0, deadlineMs - Date.now());
       const timer = setTimeout(() => controller.abort(), remaining);
 
@@ -191,9 +197,12 @@ export const callAI = async (
           controller,
         });
         clearTimeout(timer);
+        untrack();
         return output;
       } catch (error) {
         clearTimeout(timer);
+        untrack();
+        if (error?.code === "FEATURE_DISABLED") throw error;
         lastError = error;
         const shouldRetry =
           isRetryableError(error) &&
@@ -361,6 +370,7 @@ const runLocalHinglish = (text) => {
  * ========================================================================= */
 
 export const correctEnglish = async (rawText) => {
+  await assertServiceFeatureEnabled("ai");
   const text = validateText(rawText);
   const start = Date.now();
 
@@ -381,7 +391,8 @@ export const correctEnglish = async (rawText) => {
         corrected: result.corrected,
         changes: result.changes,
       };
-    } catch (_err) {
+    } catch (err) {
+      if (err?.code === "FEATURE_DISABLED") throw err;
       // Fall through to local linguistic fallback if quota/network error
     }
   }
@@ -398,6 +409,7 @@ export const correctEnglish = async (rawText) => {
 };
 
 export const rewriteText = async (rawText, rawTone) => {
+  await assertServiceFeatureEnabled("ai");
   const text = validateText(rawText);
   const tone = validateTone(rawTone);
   const start = Date.now();
@@ -414,7 +426,8 @@ export const rewriteText = async (rawText, rawTone) => {
       logAiCompletion(AI_FEATURES.REWRITE, Date.now() - start);
 
       return { original: text, tone, rewritten };
-    } catch (_err) {
+    } catch (err) {
+      if (err?.code === "FEATURE_DISABLED") throw err;
       // Fall through to local linguistic fallback
     }
   }
@@ -425,6 +438,7 @@ export const rewriteText = async (rawText, rawTone) => {
 };
 
 export const hinglishToEnglish = async (rawText) => {
+  await assertServiceFeatureEnabled("ai");
   const text = validateText(rawText);
   const start = Date.now();
 
@@ -440,7 +454,8 @@ export const hinglishToEnglish = async (rawText) => {
       logAiCompletion(AI_FEATURES.HINGLISH, Date.now() - start);
 
       return { original: text, translated };
-    } catch (_err) {
+    } catch (err) {
+      if (err?.code === "FEATURE_DISABLED") throw err;
       // Fall through to local linguistic fallback
     }
   }
@@ -451,6 +466,7 @@ export const hinglishToEnglish = async (rawText) => {
 };
 
 export const chatbotReply = async (rawMessages) => {
+  await assertServiceFeatureEnabled("ai");
   const messages = buildChatContents(rawMessages);
 
   if (!messages.length || messages[messages.length - 1].role !== "user") {
@@ -475,7 +491,9 @@ export const chatbotReply = async (rawMessages) => {
       logAiCompletion(AI_FEATURES.CHATBOT, Date.now() - start);
 
       return { reply };
-    } catch (_err) {}
+    } catch (err) {
+      if (err?.code === "FEATURE_DISABLED") throw err;
+    }
   }
 
   const lastUserMsg = messages[messages.length - 1]?.parts?.[0]?.text || "Hello";

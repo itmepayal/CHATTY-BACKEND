@@ -16,7 +16,13 @@ import SystemSetting from "../src/modules/admin/settings/system-setting.model.js
 import {
   getPlatformSettings,
   invalidateSettingsCache,
+  migrateLegacyPlatformSettings,
 } from "../src/modules/admin/settings/settings.service.js";
+import {
+  reconcileDuePlatformSchedules,
+  startPlatformSettingsScheduler,
+  stopPlatformSettingsScheduler,
+} from "../src/modules/admin/settings/settings-scheduler.service.js";
 import { CALL_SOCKET_EVENTS } from "../src/modules/calling/constants/call.constants.js";
 import { resetTargetCooldowns } from "../src/modules/calling/signaling/callSignaling.js";
 
@@ -179,12 +185,13 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
         .send({ maintenanceMessage: "x".repeat(301) })
         .expect(400);
 
-      // Banner sanitization strips HTML brackets cleanly while preserving unicode + persists version bump + writes audit diff
+      // Banner sanitization strips HTML tags cleanly while preserving unicode + legacy field is silently ignored
       const updateRes = await request(app)
         .patch("/api/v1/admin/settings")
         .set("Authorization", `Bearer ${superAdminToken}`)
         .send({
           maintenanceMessage: "  <script>alert(1)</script>Planned upgrade tonight 🔧  ",
+          maintenanceEstimatedReturn: "  <b>30 mins</b>  ",
           maxGroupSize: 50,
           reason: "Integration test validation check",
         })
@@ -192,25 +199,105 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
 
       assert.equal(
         updateRes.body.data.settings.maintenanceMessage,
-        "scriptalert(1)/scriptPlanned upgrade tonight 🔧",
+        "alert(1)Planned upgrade tonight 🔧",
+      );
+      assert.equal(
+        "maintenanceEstimatedReturn" in updateRes.body.data.settings,
+        false,
       );
       assert.equal(updateRes.body.data.settings.maxGroupSize, 50);
       assert.ok(updateRes.body.data.settings.configVersion >= 2);
+
+      // Optimistic concurrency: stale configVersion returns 409 VERSION_CONFLICT; current configVersion succeeds via PUT
+      const staleConflict = await request(app)
+        .put("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          configVersion: updateRes.body.data.settings.configVersion - 1,
+          maxGroupSize: 60,
+        })
+        .expect(409);
+      assert.equal(staleConflict.body.code, "VERSION_CONFLICT");
+
+      const putCurrent = await request(app)
+        .put("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          configVersion: updateRes.body.data.settings.configVersion,
+          maxGroupSize: 50,
+          reason: "PUT current version check",
+        })
+        .expect(200);
+      assert.equal(
+        putCurrent.body.data.settings.configVersion,
+        updateRes.body.data.settings.configVersion + 1,
+      );
+
+      // Legacy DB document still containing maintenanceEstimatedReturn loads safely and is cleaned up by startup migration without bumping configVersion
+      const versionBeforeMigration = putCurrent.body.data.settings.configVersion;
+      await SystemSetting.collection.updateOne(
+        { key: "global" },
+        { $set: { maintenanceEstimatedReturn: "legacy-label" } },
+      );
+      invalidateSettingsCache();
+      const persistedWithLegacy = await getPlatformSettings({ fresh: true });
+      assert.equal(persistedWithLegacy.maxGroupSize, 50);
+
+      const publicWithLegacyRes = await request(app)
+        .get("/api/v1/settings/public")
+        .expect(200);
+      assert.equal(
+        "maintenanceEstimatedReturn" in publicWithLegacyRes.body.data.settings,
+        false,
+      );
+      assert.equal(
+        "estimatedReturn" in publicWithLegacyRes.body.data.settings.maintenance,
+        false,
+      );
+
+      await migrateLegacyPlatformSettings();
+      const rawAfterMigration = await SystemSetting.collection.findOne({ key: "global" });
+      assert.equal("maintenanceEstimatedReturn" in rawAfterMigration, false);
+      assert.equal(rawAfterMigration.configVersion, versionBeforeMigration);
 
       // Cache invalidation & DB persistence across explicit clear
       invalidateSettingsCache();
       const persisted = await getPlatformSettings({ fresh: true });
       assert.equal(persisted.maxGroupSize, 50);
 
-      // Public settings endpoint exposes non-sensitive config and strips requireAdmin2FA/secrets
+      // Public settings endpoint exposes non-sensitive config (both flat and structured) with no-store headers and strips requireAdmin2FA/secrets
+      const preflightRes = await request(app)
+        .options("/api/v1/settings/public")
+        .set("Origin", "http://localhost:5173")
+        .set("Access-Control-Request-Method", "GET")
+        .set("Access-Control-Request-Headers", "cache-control,pragma")
+        .expect(204);
+      assert.match(
+        String(preflightRes.headers["access-control-allow-headers"] || ""),
+        /Cache-Control/i,
+      );
+      assert.match(
+        String(preflightRes.headers["access-control-allow-headers"] || ""),
+        /Pragma/i,
+      );
+
       const publicRes = await request(app).get("/api/v1/settings/public").expect(200);
+      assert.match(String(publicRes.headers["cache-control"] || ""), /no-store/);
       const pub = publicRes.body.data.settings;
       assert.equal(pub.maxGroupSize, 50);
       assert.equal(pub.maintenanceMode, false);
+      assert.equal("maintenanceEstimatedReturn" in pub, false);
+      assert.equal(pub.maintenance?.enabled, false);
+      assert.equal("estimatedReturn" in (pub.maintenance || {}), false);
+      assert.equal(pub.registration?.open, true);
+      assert.equal(pub.version, pub.configVersion);
       assert.equal("requireAdmin2FA" in pub, false);
       assert.equal("defaultAiMonthlyQuota" in pub, false);
 
-      const auditEntry = await AdminAuditLog.findOne({ action: "settings.update" })
+      const auditEntry = await AdminAuditLog.findOne({
+        action: "settings.update",
+        reason: "Integration test validation check",
+      })
         .sort({ createdAt: -1 })
         .lean();
       assert.ok(auditEntry);
@@ -220,8 +307,14 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
   );
 
   await t.test(
-    "2. Global Maintenance Mode Enforces 503 + Socket Rejection While Exempting Admin, Health & Public Config",
+    "2. Global Maintenance Mode Enforces 503 + Socket Rejection & Existing Disconnect While Exempting Admin & Health",
     async () => {
+      const charlieDisconnectPromise = waitSocketEvent(charlie.socket, "disconnect");
+      const charlieMaintEventPromise = waitSocketEvent(
+        charlie.socket,
+        "platform:settings_updated",
+      );
+
       await request(app)
         .patch("/api/v1/admin/settings")
         .set("Authorization", `Bearer ${superAdminToken}`)
@@ -231,13 +324,24 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
         })
         .expect(200);
 
-      // Regular endpoints return 503 MAINTENANCE_MODE
+      // Connected user receives non-sensitive realtime payload (zero requireAdmin2FA/secrets) and gets disconnected cleanly
+      const maintBroadcast = await charlieMaintEventPromise;
+      assert.equal(maintBroadcast.maintenanceMode, true);
+      assert.equal(maintBroadcast.maintenance?.enabled, true);
+      assert.equal("maintenanceEstimatedReturn" in maintBroadcast, false);
+      assert.equal("requireAdmin2FA" in maintBroadcast, false);
+      await charlieDisconnectPromise;
+
+      // Without maintenanceEndAt, 503 MAINTENANCE_MODE omits both Retry-After header and maintenanceEndAt body field
       const userBlocked = await request(app)
         .get("/api/v1/stories/feed")
         .set("Authorization", `Bearer ${charlie.accessToken}`)
         .expect(503);
       assert.equal(userBlocked.body.code, "MAINTENANCE_MODE");
       assert.equal(userBlocked.body.maintenanceMode, true);
+      assert.equal(userBlocked.headers["retry-after"], undefined);
+      assert.equal("maintenanceEndAt" in userBlocked.body, false);
+      assert.equal("estimatedReturn" in userBlocked.body, false);
       assert.equal(
         userBlocked.body.message,
         "Emergency database migration in progress.",
@@ -259,8 +363,19 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
         .send({})
         .expect(200);
 
-      // Exempt routes continue working: /health, /settings/public, /admin/*
+      // Unauthenticated public APIs (e.g. gifts catalog) also return 503 MAINTENANCE_MODE
+      const publicApiBlocked = await request(app)
+        .get("/api/v1/gifts")
+        .expect(503);
+      assert.equal(publicApiBlocked.body.code, "MAINTENANCE_MODE");
+
+      // Exempt health, readiness, liveness, /settings/public, /admin/* continue working
+      await request(app).get("/health").expect(200);
+      await request(app).get("/ready").expect(200);
+      await request(app).get("/live").expect(200);
       await request(app).get("/api/v1/health").expect(200);
+      await request(app).get("/api/v1/ready").expect(200);
+      await request(app).get("/api/v1/live").expect(200);
       const pubMaint = await request(app).get("/api/v1/settings/public").expect(200);
       assert.equal(pubMaint.body.data.settings.maintenanceMode, true);
 
@@ -308,7 +423,7 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
       });
       assert.equal(adminSocketConnected, true);
 
-      // Turn off maintenance mode -> restores user endpoints immediately
+      // Turn off maintenance mode -> restores user endpoints immediately & reconnects user sockets for subsequent tests
       await request(app)
         .patch("/api/v1/admin/settings")
         .set("Authorization", `Bearer ${superAdminToken}`)
@@ -319,6 +434,26 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
         .get("/api/v1/stories/feed")
         .set("Authorization", `Bearer ${charlie.accessToken}`)
         .expect(200);
+
+      const reconnectUserSocket = (sessionObj) =>
+        new Promise((resolve, reject) => {
+          const s = ioClient(`http://127.0.0.1:${port}`, {
+            auth: { token: sessionObj.accessToken },
+            extraHeaders: { Cookie: sessionObj.cookies },
+            transports: ["websocket"],
+            reconnection: false,
+          });
+          s.on("connect", () => {
+            sessionObj.socket = s;
+            resolve(s);
+          });
+          s.on("connect_error", reject);
+        });
+
+      await Promise.all([
+        reconnectUserSocket(charlie),
+        reconnectUserSocket(david),
+      ]);
     },
   );
 
@@ -339,7 +474,25 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
         .field("password", TEST_PASSWORD)
         .attach("avatar", TINY_PNG_BUFFER, "avatar.png")
         .expect(403);
+      assert.equal(closedReg.body.success, false);
       assert.equal(closedReg.body.code, "REGISTRATION_DISABLED");
+      assert.equal(
+        closedReg.body.message,
+        "New user registration is currently disabled.",
+      );
+
+      // Direct JSON / alternative request without avatar also blocked immediately BEFORE validation/rate-limit with 403 REGISTRATION_DISABLED
+      for (let i = 0; i < 6; i++) {
+        const closedJsonReg = await request(app)
+          .post("/api/v1/auth/register")
+          .send({
+            fullName: "Direct Bypass",
+            email: `direct-bypass-${i}@test.com`,
+            password: TEST_PASSWORD,
+          })
+          .expect(403);
+        assert.equal(closedJsonReg.body.code, "REGISTRATION_DISABLED");
+      }
 
       // Existing users still log in normally
       await request(app)
@@ -771,7 +924,7 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
       const inviteCreate = await request(app)
         .post(`/api/v1/groups/${groupId}/invites`)
         .set("Authorization", `Bearer ${charlie.accessToken}`)
-        .send({ invitedUserId: String(david.user._id) })
+        .send({ userId: String(david.user._id) })
         .expect(201);
 
       // Lower maxGroupSize to 2 -> existing 3 members are preserved (grandfathered), new invite creation & accept blocked
@@ -787,13 +940,251 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
       await request(app)
         .post(`/api/v1/groups/${groupId}/invites`)
         .set("Authorization", `Bearer ${charlie.accessToken}`)
-        .send({ invitedUserId: String(extraUsers[0]._id) })
+        .send({ userId: String(extraUsers[0]._id) })
         .expect(400);
 
       await request(app)
         .post(`/api/v1/groups/invites/${inviteCreate.body.data._id}/accept`)
         .set("Authorization", `Bearer ${david.accessToken}`)
         .expect(400);
+    },
+  );
+
+  await t.test(
+    "9. Scheduled Registration Reopen & Maintenance End: Validation, Timer Execution, Atomic Concurrency, Audit Logs & Boot Recovery",
+    async () => {
+      // Restore clean open defaults first
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          maintenanceMode: false,
+          registrationEnabled: true,
+          maxGroupSize: 256,
+        })
+        .expect(200);
+
+      // 1. Validation rejections (400)
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          registrationEnabled: false,
+          registrationReopenAt: new Date(Date.now() - 60_000).toISOString(),
+        })
+        .expect(400);
+
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          registrationEnabled: false,
+          registrationReopenAt: new Date(
+            Date.now() + 31 * 24 * 60 * 60 * 1000,
+          ).toISOString(),
+        })
+        .expect(400);
+
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          registrationEnabled: false,
+          registrationReopenAt: "not-a-valid-date",
+        })
+        .expect(400);
+
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          registrationEnabled: true,
+          registrationReopenAt: new Date(Date.now() + 60_000).toISOString(),
+        })
+        .expect(400);
+
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          maintenanceMode: false,
+          maintenanceEndAt: new Date(Date.now() + 60_000).toISOString(),
+        })
+        .expect(400);
+
+      // 2. Schedule & verify GET /settings/public exposure + manual reopen auto-clearing schedule
+      const future5m = new Date(Date.now() + 5 * 60_000).toISOString();
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          registrationEnabled: false,
+          registrationReopenAt: future5m,
+        })
+        .expect(200);
+
+      const publicScheduled = await request(app)
+        .get("/api/v1/settings/public")
+        .expect(200);
+      assert.equal(publicScheduled.body.data.settings.registrationEnabled, false);
+      assert.equal(publicScheduled.body.data.settings.registrationReopenAt, future5m);
+      assert.equal(publicScheduled.body.data.settings.registration.reopenAt, future5m);
+
+      // Manually toggling back ON auto-clears registrationReopenAt
+      const manualReopen = await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({ registrationEnabled: true })
+        .expect(200);
+      assert.equal(manualReopen.body.data.settings.registrationReopenAt, null);
+
+      // 3. Clearing a scheduled timer keeps registration closed past the old timestamp
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          registrationEnabled: false,
+          registrationReopenAt: new Date(Date.now() + 250).toISOString(),
+        })
+        .expect(200);
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          registrationEnabled: false,
+          registrationReopenAt: null,
+        })
+        .expect(200);
+      await new Promise((r) => setTimeout(r, 400));
+      const stillClosed = await request(app)
+        .get("/api/v1/settings/public")
+        .expect(200);
+      assert.equal(stillClosed.body.data.settings.registrationEnabled, false);
+
+      // 4. Short live scheduler timer automatically reopens registration, logs audit, broadcasts socket
+      const clientSocket = ioClient(`http://127.0.0.1:${port}`, {
+        auth: { token: alice.accessToken },
+        transports: ["websocket"],
+      });
+      await waitSocketEvent(clientSocket, "connect");
+
+      const reopenPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("Timed out waiting for scheduled reopen broadcast")),
+          4000,
+        );
+        const handler = (payload) => {
+          if (payload?.registrationEnabled === true && payload?.registrationReopenAt === null) {
+            clearTimeout(timer);
+            clientSocket.off("platform:settings_updated", handler);
+            resolve(payload);
+          }
+        };
+        clientSocket.on("platform:settings_updated", handler);
+      });
+
+      const vBeforeTimer = stillClosed.body.data.settings.configVersion;
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          registrationEnabled: false,
+          registrationReopenAt: new Date(Date.now() + 300).toISOString(),
+        })
+        .expect(200);
+
+      const broadcasted = await reopenPromise;
+      assert.equal(broadcasted.registrationEnabled, true);
+      assert.equal(broadcasted.registrationReopenAt, null);
+      assert.ok(broadcasted.configVersion >= vBeforeTimer + 2);
+      clientSocket.disconnect();
+
+      const scheduledAudit = await AdminAuditLog.findOne({
+        action: "settings.update",
+        actorRole: "system (scheduled)",
+      })
+        .sort({ createdAt: -1 })
+        .lean();
+      assert.ok(scheduledAudit);
+      assert.equal(scheduledAudit.newState.registrationEnabled, true);
+
+      // Verify /api/v1/auth/register accepts signups again after scheduled reopen
+      const reopenedSignup = await request(app)
+        .post("/api/v1/auth/register")
+        .send({
+          fullName: "Scheduled Reopen User",
+          username: `sched_user_${Date.now()}`,
+          email: `sched_${Date.now()}@test.com`,
+          password: TEST_PASSWORD,
+        });
+      assert.notEqual(reopenedSignup.status, 403);
+      assert.notEqual(reopenedSignup.body?.code, "REGISTRATION_DISABLED");
+
+      // 5. Maintenance Retry-After header & multi-instance atomic concurrency safety
+      const endTarget = new Date(Date.now() + 20_000).toISOString();
+      await request(app)
+        .patch("/api/v1/admin/settings")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          maintenanceMode: true,
+          maintenanceEndAt: endTarget,
+          registrationEnabled: false,
+          registrationReopenAt: endTarget,
+        })
+        .expect(200);
+
+      const maintBlocked = await request(app)
+        .get("/api/v1/users/profile")
+        .set("Authorization", `Bearer ${alice.accessToken}`)
+        .expect(503);
+      assert.equal(maintBlocked.body.maintenanceEndAt, endTarget);
+      assert.ok(Number(maintBlocked.headers["retry-after"]) >= 1);
+
+      const auditCountBeforeRace = await AdminAuditLog.countDocuments({
+        actorRole: "system (scheduled)",
+      });
+      const dueNow = new Date(Date.now() + 25_000);
+      const [r1, r2] = await Promise.all([
+        reconcileDuePlatformSchedules({ now: dueNow }),
+        reconcileDuePlatformSchedules({ now: dueNow }),
+      ]);
+      assert.equal(
+        Number(r1.registrationReopened) + Number(r2.registrationReopened),
+        1,
+      );
+      assert.equal(
+        Number(r1.maintenanceEnded) + Number(r2.maintenanceEnded),
+        1,
+      );
+      const auditCountAfterRace = await AdminAuditLog.countDocuments({
+        actorRole: "system (scheduled)",
+      });
+      assert.equal(auditCountAfterRace - auditCountBeforeRace, 2);
+
+      // 6. Boot recovery if server was down past scheduled timestamps
+      const pastTs = new Date(Date.now() - 120_000);
+      await SystemSetting.findOneAndUpdate(
+        { key: "global" },
+        {
+          $set: {
+            registrationEnabled: false,
+            registrationReopenAt: pastTs,
+            maintenanceMode: true,
+            maintenanceEndAt: pastTs,
+          },
+        },
+      );
+      invalidateSettingsCache();
+      await startPlatformSettingsScheduler();
+      stopPlatformSettingsScheduler();
+
+      const recovered = await request(app)
+        .get("/api/v1/settings/public")
+        .expect(200);
+      assert.equal(recovered.body.data.settings.registrationEnabled, true);
+      assert.equal(recovered.body.data.settings.registrationReopenAt, null);
+      assert.equal(recovered.body.data.settings.maintenanceMode, false);
+      assert.equal(recovered.body.data.settings.maintenanceEndAt, null);
     },
   );
 

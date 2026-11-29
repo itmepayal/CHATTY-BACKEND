@@ -13,6 +13,7 @@ import { startLocationExpiryJob } from "../modules/messaging/jobs/location.js";
 import { ensureDefaultBadgesSeeded } from "../modules/badges/services/achievement-engine.service.js";
 import { ensureDefaultStickerPacksSeeded } from "../modules/stickers/services/sticker-marketplace.service.js";
 import { ensureDefaultGiftsSeeded } from "../modules/gifts/services/gift-catalog.service.js";
+import { startPlatformSettingsScheduler } from "../modules/admin/settings/settings-scheduler.service.js";
 
 process.on("unhandledRejection", (reason) => {
   console.error("[Process] Unhandled Promise Rejection:", reason);
@@ -29,6 +30,10 @@ export const startServer = async () => {
   try {
     await connectDB(mongoUri, mongoDbName);
     console.log("MongoDB connected");
+
+    startPlatformSettingsScheduler().catch((err) =>
+      console.error("[Bootstrap] Platform settings scheduler error:", err?.message || err),
+    );
 
     ensureDefaultBadgesSeeded().catch((err) =>
       console.error("[Bootstrap] Badges seed error:", err?.message || err),
