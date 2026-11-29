@@ -55,6 +55,7 @@ export const PERMISSIONS = Object.freeze({
 
   SYSTEM_HEALTH_READ: "system.health.read",
   SECURITY_READ: "security.read",
+  SECURITY_EXPORT: "security.export",
   SECURITY_MANAGE: "security.manage",
 });
 
@@ -110,6 +111,7 @@ export const PERMISSION_CATEGORIES = Object.freeze({
     PERMISSIONS.AUDIT_EXPORT,
     PERMISSIONS.SYSTEM_HEALTH_READ,
     PERMISSIONS.SECURITY_READ,
+    PERMISSIONS.SECURITY_EXPORT,
     PERMISSIONS.SECURITY_MANAGE,
     PERMISSIONS.SETTINGS_READ,
     PERMISSIONS.SETTINGS_UPDATE,
@@ -175,6 +177,7 @@ const METADATA_RAW = {
   "admins.permissions.manage": { name: "Manage Permission Overrides", description: "Grant explicit permission additions or apply explicit denials.", module: "admins", risk: "critical", accessType: "write" },
   "system.health.read": { name: "Read System Health", description: "Inspect MongoDB, uptime, memory, and Socket.IO health metrics.", module: "system", risk: "low", accessType: "read" },
   "security.read": { name: "Read Security Operations", description: "Inspect security event logs, 2FA compliance, and revoked session metrics.", module: "security", risk: "medium", accessType: "read" },
+  "security.export": { name: "Export Security Events", description: "Export sanitized security event logs as CSV or JSON.", module: "security", risk: "high", accessType: "read" },
   "security.manage": { name: "Manage Security Controls", description: "Access security telemetry and security incident workflows.", module: "security", risk: "critical", accessType: "write" },
 };
 
@@ -193,6 +196,7 @@ export const PERMISSION_METADATA = Object.freeze(
         Object.freeze({
           id,
           ...def,
+          operationType: id.endsWith(".delete") ? "delete" : def.accessType,
           category: CATEGORY_LOOKUP[id] || "Other",
           implemented: true,
         }),

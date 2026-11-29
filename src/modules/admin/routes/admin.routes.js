@@ -17,6 +17,21 @@ import {
   preventSelfPrivilegeEscalation,
   requireRecentMfa,
 } from "../middleware/admin-auth.middleware.js";
+import { createRateLimiter, defaultUserKeyGenerator } from "../../../middlewares/rateLimit/rate-limit.factory.js";
+
+const healthProbeRateLimiter = createRateLimiter({
+  windowMs: 10 * 1000,
+  max: 1,
+  keyGenerator: defaultUserKeyGenerator,
+  message: "Please wait 10 seconds between manual health probes.",
+});
+
+const securityExportRateLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 5,
+  keyGenerator: defaultUserKeyGenerator,
+  message: "Export rate limit exceeded. Please wait before exporting again.",
+});
 import { PERMISSIONS } from "../rbac/permissions.registry.js";
 import * as bootstrapController from "../bootstrap/admin-bootstrap.controller.js";
 import * as adminAuthController from "../auth/admin-auth.controller.js";
@@ -105,10 +120,18 @@ router.get(
   "/rbac/matrix",
   requireAdminPermission([
     PERMISSIONS.ADMINS_READ,
-    PERMISSIONS.ROLES_READ ?? PERMISSIONS.ADMINS_ROLES_ASSIGN,
-    PERMISSIONS.DASHBOARD_READ,
+    PERMISSIONS.ADMINS_ROLES_ASSIGN,
   ]),
   rolesController.getRolesMatrix,
+);
+router.post(
+  "/rbac/simulate",
+  requireAdminPermission([
+    PERMISSIONS.ADMINS_READ,
+    PERMISSIONS.ADMINS_ROLES_ASSIGN,
+  ]),
+  validate(rolesController.simulatePolicySchema, "body"),
+  rolesController.simulatePolicy,
 );
 router.get(
   "/roles",
@@ -148,6 +171,14 @@ router.post(
   requireAdminPermission(PERMISSIONS.ADMINS_CREATE),
   validate(govController.resendInvitationSchema, "body"),
   govController.resendInvitation,
+);
+router.post(
+  "/admin-invitations/:invitationId/copy-link",
+  adminSensitiveActionRateLimiter,
+  requireSuperAdmin,
+  requireAdminPermission(PERMISSIONS.ADMINS_CREATE),
+  requireRecentMfa,
+  govController.copyInviteLink,
 );
 router.delete(
   "/admin-invitations/:invitationId",
@@ -202,6 +233,8 @@ router.post(
   adminSensitiveActionRateLimiter,
   requireSuperAdmin,
   requireAdminPermission(PERMISSIONS.SESSIONS_REVOKE),
+  preventSelfPrivilegeEscalation("adminId"),
+  requireRecentMfa,
   govController.revokeAdminSessions,
 );
 router.get(
@@ -253,6 +286,7 @@ router.post(
 router.delete(
   "/users/:userId",
   requireAdminPermission(PERMISSIONS.USERS_DELETE),
+  requireRecentMfa,
   validate(usersController.deleteUserSchema, "body"),
   usersController.deleteUser,
 );
@@ -311,6 +345,7 @@ router.post(
 router.delete(
   "/groups/:groupId",
   requireAdminPermission(PERMISSIONS.GROUPS_DELETE),
+  requireRecentMfa,
   groupsController.deleteGroupByAdmin,
 );
 
@@ -432,9 +467,31 @@ router.get(
   auditController.listAuditLogs,
 );
 router.get(
+  "/audit-logs/export",
+  securityExportRateLimiter,
+  requireAdminPermission(PERMISSIONS.AUDIT_EXPORT),
+  auditController.exportAuditLogs,
+);
+router.get(
   "/security",
   requireAdminPermission([PERMISSIONS.SECURITY_READ, PERMISSIONS.SECURITY_MANAGE]),
   securityController.getSecurityOverview,
+);
+router.get(
+  "/security/summary",
+  requireAdminPermission([PERMISSIONS.SECURITY_READ, PERMISSIONS.SECURITY_MANAGE]),
+  securityController.getSecuritySummary,
+);
+router.get(
+  "/security/events",
+  requireAdminPermission([PERMISSIONS.SECURITY_READ, PERMISSIONS.SECURITY_MANAGE]),
+  securityController.listSecurityEvents,
+);
+router.get(
+  "/security/export",
+  securityExportRateLimiter,
+  requireAdminPermission(PERMISSIONS.SECURITY_EXPORT),
+  securityController.exportSecurityEvents,
 );
 
 // System Health & Settings
@@ -442,6 +499,27 @@ router.get(
   "/system/health",
   requireAdminPermission(PERMISSIONS.SYSTEM_HEALTH_READ),
   systemController.getSystemHealth,
+);
+router.post(
+  "/system/health/probe",
+  healthProbeRateLimiter,
+  requireAdminPermission(PERMISSIONS.SYSTEM_HEALTH_READ),
+  systemController.probeSystemHealth,
+);
+router.get(
+  "/system/health/history",
+  requireAdminPermission(PERMISSIONS.SYSTEM_HEALTH_READ),
+  systemController.getSystemHealthHistory,
+);
+router.get(
+  "/system/health/incidents",
+  requireAdminPermission(PERMISSIONS.SYSTEM_HEALTH_READ),
+  systemController.getSystemHealthIncidents,
+);
+router.get(
+  "/email/health",
+  requireAdminPermission([PERMISSIONS.SYSTEM_HEALTH_READ, PERMISSIONS.ADMINS_READ]),
+  systemController.getEmailHealth,
 );
 router.get(
   "/settings",

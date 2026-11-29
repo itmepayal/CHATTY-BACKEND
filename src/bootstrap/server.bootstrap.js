@@ -14,6 +14,8 @@ import { ensureDefaultBadgesSeeded } from "../modules/badges/services/achievemen
 import { ensureDefaultStickerPacksSeeded } from "../modules/stickers/services/sticker-marketplace.service.js";
 import { ensureDefaultGiftsSeeded } from "../modules/gifts/services/gift-catalog.service.js";
 import { startPlatformSettingsScheduler } from "../modules/admin/settings/settings-scheduler.service.js";
+import { validateEmailConfigOnStartup } from "../infrastructure/email/email-service.js";
+import { startHealthSampler } from "../modules/admin/system/system-health.service.js";
 
 process.on("unhandledRejection", (reason) => {
   console.error("[Process] Unhandled Promise Rejection:", reason);
@@ -28,6 +30,7 @@ process.on("uncaughtException", (error) => {
 
 export const startServer = async () => {
   try {
+    validateEmailConfigOnStartup();
     await connectDB(mongoUri, mongoDbName);
     console.log("MongoDB connected");
 
@@ -48,6 +51,7 @@ export const startServer = async () => {
     startScheduler();
     startDisappearingSweeper();
     startLocationExpiryJob(io);
+    startHealthSampler();
 
     const listenPort = port || process.env.PORT || 5000;
     server.listen(listenPort, "0.0.0.0", () => {

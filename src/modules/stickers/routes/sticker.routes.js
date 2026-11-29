@@ -19,8 +19,7 @@ const requireAdmin = (req, _res, next) => {
   if (!isAdminAccount(req.user) || req.user?.status !== "active") {
     throw new ApiError(StatusCodes.FORBIDDEN, "Admin privileges required.");
   }
-  const roles = getNormalizedUserAdminRoles(req.user);
-  if (roles.length > 0 && !userHasAnyPermission(req.user, PERMISSIONS.STICKERS_MANAGE)) {
+  if (!userHasAnyPermission(req.user, PERMISSIONS.STICKERS_MANAGE)) {
     throw new ApiError(StatusCodes.FORBIDDEN, "Missing permission (stickers.manage).");
   }
   next();
@@ -80,9 +79,19 @@ router.get("/creator/packs", authMiddleware, stickerController.getMyCreatorPacks
 // Admin moderation & analytics & asset integrity
 router.get("/integrity", authMiddleware, requireAdmin, stickerController.getStickerAssetIntegrityReport);
 router.get("/admin/integrity", authMiddleware, requireAdmin, stickerController.getStickerAssetIntegrityReport);
+router.post("/admin/integrity/scan", authMiddleware, requireAdmin, auditOnSuccess("sticker.integrity_scan", "sticker"), stickerController.adminScanStickerIntegrity);
 router.get("/admin/analytics", authMiddleware, requireAdmin, stickerController.adminGetMarketplaceAnalytics);
+router.get("/admin/categories", authMiddleware, requireAdmin, stickerController.adminGetCategories);
 router.post("/admin/categories", authMiddleware, requireAdmin, auditOnSuccess("sticker.category_create", "sticker"), stickerController.adminCreateCategory);
+router.patch("/admin/categories/:categoryId", authMiddleware, requireAdmin, auditOnSuccess("sticker.category_update", "sticker"), stickerController.adminUpdateCategory);
+router.delete("/admin/categories/:categoryId", authMiddleware, requireAdmin, auditOnSuccess("sticker.category_delete", "sticker"), stickerController.adminDeleteCategory);
 router.get("/admin/pending", authMiddleware, requireAdmin, stickerController.adminGetPendingPacks);
+router.get("/admin/disabled-packs", authMiddleware, requireAdmin, stickerController.adminGetDisabledPacks);
+router.post("/admin/packs/bulk-restore", authMiddleware, requireAdmin, stickerController.adminBulkRestorePacks);
+router.post("/admin/packs/:packId/disable", authMiddleware, requireAdmin, stickerController.adminDisablePack);
+router.post("/admin/packs/:packId/restore", authMiddleware, requireAdmin, stickerController.adminRestorePack);
 router.post("/admin/packs/:packId/status", authMiddleware, requireAdmin, auditOnSuccess("sticker.pack_status", "sticker"), stickerController.adminUpdatePackStatus);
+router.patch("/admin/packs/:packId", authMiddleware, requireAdmin, auditOnSuccess("sticker.pack_update", "sticker"), stickerController.adminUpdatePack);
+router.delete("/admin/packs/:packId", authMiddleware, requireAdmin, auditOnSuccess("sticker.pack_delete", "sticker"), stickerController.adminDeletePack);
 
 export default router;

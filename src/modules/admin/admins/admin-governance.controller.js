@@ -68,6 +68,19 @@ export const resendInvitation = asyncHandler(async (req, res) => {
   return new ApiResponse(StatusCodes.OK, data, "Invitation resend processed.").send(res);
 });
 
+export const copyInviteLink = asyncHandler(async (req, res) => {
+  const data = await govService.generateFallbackInviteLink({
+    req,
+    actor: req.user,
+    invitationId: req.params.invitationId,
+  });
+  return new ApiResponse(
+    StatusCodes.OK,
+    data,
+    "Single-use invitation link generated (audit logged).",
+  ).send(res);
+});
+
 export const cancelInvitation = asyncHandler(async (req, res) => {
   const data = await govService.cancelInvitation({
     req,

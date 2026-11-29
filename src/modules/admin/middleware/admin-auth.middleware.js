@@ -62,8 +62,9 @@ export const requireAdminAuth = async (req, _res, next) => {
     if (err?.statusCode === StatusCodes.FORBIDDEN) {
       await recordSecurityEvent({
         req,
+        actor: req.user,
         type: "unauthorized_admin_attempt",
-        severity: "high",
+        severity: "low",
         details: { reason: err.message },
       });
     }
@@ -98,8 +99,9 @@ export const requireAnyAdminRole = (allowedRoles = []) => async (req, _res, next
 
   await recordSecurityEvent({
     req,
+    actor: req.user,
     type: "privilege_escalation_attempt",
-    severity: "high",
+    severity: "critical",
     details: { allowedRoles, actorRoles: roles },
   });
   return next(new ApiError(StatusCodes.FORBIDDEN, "Insufficient administrative role."));
@@ -113,8 +115,9 @@ export const requireSuperAdmin = async (req, _res, next) => {
 
   await recordSecurityEvent({
     req,
+    actor: req.user,
     type: "privilege_escalation_attempt",
-    severity: "high",
+    severity: "critical",
     details: { requiredRole: "super_admin", actorRoles: roles },
   });
   return next(
@@ -139,9 +142,13 @@ export const requireAdminPermission = (requiredPermission) => async (req, _res, 
 
   await recordSecurityEvent({
     req,
+    actor: req.user,
     type: "privilege_escalation_attempt",
-    severity: "high",
-    details: { requiredPermission, actorRoles: req.adminRoles || [] },
+    severity: "critical",
+    details: {
+      requiredPermission,
+      actorRoles: req.adminRoles || getNormalizedUserAdminRoles(req.user),
+    },
   });
   await recordAuditLog({
     req,
@@ -149,7 +156,7 @@ export const requireAdminPermission = (requiredPermission) => async (req, _res, 
     targetType: "auth",
     targetId: String(req.user._id || req.user.id),
     failureCode: "FORBIDDEN_PERMISSION",
-    status: "failure",
+    status: "denied",
     metadata: { requiredPermission },
   }).catch(() => {});
 

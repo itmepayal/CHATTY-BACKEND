@@ -32,18 +32,33 @@ const AdminInvitationSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["pending", "accepted", "revoked", "expired", "delivery_failed"],
+      enum: [
+        "pending",
+        "pending_delivery",
+        "accepted",
+        "revoked",
+        "expired",
+        "delivery_failed",
+      ],
       default: "pending",
       index: true,
     },
     deliveryStatus: {
       type: String,
-      enum: ["sent", "failed", "pending"],
-      default: "pending",
+      enum: ["sent", "pending_delivery", "failed", "pending"],
+      default: "pending_delivery",
+    },
+    deliveryErrorCode: {
+      type: String,
+      default: null,
     },
     deliveryError: {
       type: String,
       default: null,
+    },
+    deliveryAttempts: {
+      type: Number,
+      default: 0,
     },
     expiresAt: {
       type: Date,

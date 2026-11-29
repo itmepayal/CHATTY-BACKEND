@@ -373,6 +373,26 @@ export async function updatePlatformSettings({
     },
   });
 
+  if (Object.prototype.hasOwnProperty.call(newSnapshot, "requireAdmin2FA")) {
+    const { recordSecurityEvent } = await import(
+      "../security/services/security-event.service.js"
+    );
+    await recordSecurityEvent({
+      req,
+      actor: actor || req?.user,
+      type: "admin_policy_changed",
+      severity: "high",
+      targetId: "global",
+      targetType: "settings",
+      details: {
+        settingKey: "requireAdmin2FA",
+        previousValue: Boolean(previousSnapshot.requireAdmin2FA),
+        newValue: Boolean(newSnapshot.requireAdmin2FA),
+        reason,
+      },
+    }).catch(() => {});
+  }
+
   await emitPlatformSettingsEvents({
     updated,
     updatedKeys: Object.keys(newSnapshot),

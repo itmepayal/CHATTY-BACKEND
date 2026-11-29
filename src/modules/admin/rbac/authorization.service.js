@@ -106,7 +106,7 @@ export const authorizeAdminRequest = async ({ userId, sessionId = null }) => {
       throw err;
     }
 
-    if (sessionId && !session?.mfaVerifiedAt) {
+    if (!sessionId || !session?.mfaVerifiedAt) {
       const err = new ApiError(
         StatusCodes.FORBIDDEN,
         "Administrative session requires completed two-factor authentication. Please sign in again.",

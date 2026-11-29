@@ -43,6 +43,19 @@ export function createRateLimiter({
         res.setHeader("Retry-After", resetSeconds.toString());
       }
 
+      if (process.env.NODE_ENV !== "test") {
+        import("../../modules/admin/security/services/security-event.service.js")
+          .then(({ recordSecurityEvent }) =>
+            recordSecurityEvent({
+              req,
+              type: "rate_limit_triggered",
+              severity: "medium",
+              details: { reason: msg },
+            }),
+          )
+          .catch(() => {});
+      }
+
       res.status(StatusCodes.TOO_MANY_REQUESTS).json({
         success: false,
         message: msg,

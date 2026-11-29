@@ -31,11 +31,30 @@ export function sanitizeIp(ip = "") {
   return ip.slice(0, 12) || "Unknown";
 }
 
-export function getIp(req) {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (forwarded) {
-    const first = forwarded.split(",")[0].trim();
-    return first;
+export function summarizeUserAgent(ua = "") {
+  if (!ua || typeof ua !== "string") return "Unknown device";
+  const { label, type } = parseDevice(ua);
+  return type ? `${label} (${type})` : label;
+}
+
+export function normalizeIp(rawIp = "") {
+  if (!rawIp || typeof rawIp !== "string") return null;
+  let ip = rawIp.split(",")[0].trim();
+  if (!ip) return null;
+  if (ip.startsWith("::ffff:")) {
+    ip = ip.slice(7);
   }
-  return req.socket?.remoteAddress || req.ip || "Unknown";
+  // Strip IPv6 zone index if present (e.g. fe80::1%eth0)
+  const zoneIdx = ip.indexOf("%");
+  if (zoneIdx !== -1) {
+    ip = ip.slice(0, zoneIdx);
+  }
+  if (ip.length > 45) return ip.slice(0, 45);
+  return ip;
+}
+
+export function getIp(req) {
+  if (!req) return null;
+  // Express req.ip already respects app.set("trust proxy", ...)
+  return normalizeIp(req.ip || req.socket?.remoteAddress || "");
 }

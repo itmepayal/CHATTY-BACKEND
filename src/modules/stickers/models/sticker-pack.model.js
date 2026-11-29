@@ -126,6 +126,56 @@ const StickerPackSchema = new mongoose.Schema(
       default: false,
       index: true,
     },
+    previousStatusBeforeDisable: {
+      type: String,
+      enum: [...Object.values(PACK_STATUSES), null],
+      default: null,
+    },
+    disabledAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    disabledBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    disabledByEmail: {
+      type: String,
+      default: null,
+    },
+    disableReason: {
+      type: String,
+      default: "",
+      maxlength: 200,
+    },
+    disableNotes: {
+      type: String,
+      default: "",
+      maxlength: 500,
+    },
+    restoredAt: {
+      type: Date,
+      default: null,
+    },
+    restoredBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    disableHistory: [
+      {
+        action: { type: String, enum: ["disabled", "restored"], required: true },
+        previousStatus: { type: String, default: null },
+        newStatus: { type: String, default: null },
+        adminId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        adminEmail: { type: String, default: null },
+        reason: { type: String, default: "" },
+        notes: { type: String, default: "" },
+        timestamp: { type: Date, default: Date.now },
+      },
+    ],
   },
   {
     timestamps: true,

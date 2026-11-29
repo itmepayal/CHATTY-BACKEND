@@ -6,13 +6,18 @@ import User from "../../users/models/users.model.js";
 import Session from "../../auth/models/session.model.js";
 import AdminAuditLog from "../audit/models/admin-audit-log.model.js";
 import AdminInvitation from "./admin-invitation.model.js";
-import { sendAdminInvitationEmail } from "../../../infrastructure/email/email-service.js";
+import {
+  sendAdminInvitationEmail,
+  EMAIL_ERROR_CODES,
+} from "../../../infrastructure/email/email-service.js";
+import { getPlatformSettings } from "../settings/settings.service.js";
 import { clientUrl } from "../../../shared/constants/app.constants.js";
 import {
   getNormalizedUserAdminRoles,
   isAdminAccount,
   resolveEffectivePermissions,
 } from "../rbac/permission.service.js";
+import { ADMIN_ROLES } from "../rbac/roles.registry.js";
 import {
   assertNotSelfPrivilegeModification,
   assertSuperAdminActor,
@@ -21,6 +26,7 @@ import {
   validateRequestedRoles,
 } from "../rbac/role-assignment.policy.js";
 import { recordAuditLog } from "../audit/services/admin-audit.service.js";
+import { recordSecurityEvent } from "../security/services/security-event.service.js";
 import {
   disconnectAdminSockets,
   emitAdminEvent,
@@ -29,6 +35,32 @@ import { disconnectUser } from "../../../infrastructure/socket/socket.js";
 import { isValidObjectId } from "../../../shared/utils/object-id.util.js";
 
 const INVITE_TTL_HOURS = Number(process.env.ADMIN_INVITATION_TTL_HOURS || 48);
+
+const SAFE_DELIVERY_MESSAGES = Object.freeze({
+  [EMAIL_ERROR_CODES.NOT_CONFIGURED]:
+    "Email infrastructure not configured (RESEND_API_KEY missing in server env).",
+  [EMAIL_ERROR_CODES.KEY_REJECTED]:
+    "Email key rejected: update RESEND_API_KEY in server env.",
+  [EMAIL_ERROR_CODES.DOMAIN_NOT_VERIFIED_FOR_KEY]:
+    "Sending domain not verified for this API key.",
+  [EMAIL_ERROR_CODES.FROM_INVALID]:
+    "Invalid sender address configured in EMAIL_FROM.",
+  [EMAIL_ERROR_CODES.RATE_LIMITED]:
+    "Email provider rate limit reached. Retry in a moment.",
+  [EMAIL_ERROR_CODES.PROVIDER_UNAVAILABLE]:
+    "Email provider temporarily unavailable. Please retry.",
+});
+
+function sanitizeDeliveryError(err) {
+  const code =
+    err?.code && SAFE_DELIVERY_MESSAGES[err.code]
+      ? err.code
+      : EMAIL_ERROR_CODES.PROVIDER_UNAVAILABLE;
+  return {
+    code,
+    message: SAFE_DELIVERY_MESSAGES[code],
+  };
+}
 
 export const hashInvitationToken = (rawToken) =>
   crypto
@@ -128,20 +160,35 @@ export const createInvitation = async ({
 
   let emailDelivered = false;
   let deliveryError = null;
+  let deliveryErrorCode = null;
+  let require2FA = true;
+  try {
+    const settings = await getPlatformSettings();
+    require2FA = settings?.requireAdmin2FA !== false;
+  } catch {}
+
   try {
     await sendEmailFn(normalizedEmail, {
       inviteUrl,
       inviterEmail: actor.email,
       roles: validRoles,
       expiresHours: INVITE_TTL_HOURS,
+      require2FA,
     });
     emailDelivered = true;
     invitation.deliveryStatus = "sent";
+    invitation.deliveryErrorCode = null;
+    invitation.deliveryError = null;
+    invitation.deliveryAttempts = 1;
     await invitation.save();
   } catch (err) {
-    deliveryError = err?.message || "Email transport unavailable";
-    invitation.deliveryStatus = "failed";
+    const safeErr = sanitizeDeliveryError(err);
+    deliveryErrorCode = safeErr.code;
+    deliveryError = safeErr.message;
+    invitation.deliveryStatus = "pending_delivery";
+    invitation.deliveryErrorCode = deliveryErrorCode;
     invitation.deliveryError = deliveryError;
+    invitation.deliveryAttempts = 1;
     await invitation.save();
   }
 
@@ -155,8 +202,24 @@ export const createInvitation = async ({
       email: normalizedEmail,
       roles: validRoles,
       deliveryStatus: invitation.deliveryStatus,
+      deliveryErrorCode,
+      deliveryAttempts: invitation.deliveryAttempts,
     },
   });
+
+  await recordSecurityEvent({
+    req,
+    actor,
+    type: emailDelivered ? "admin_invitation_sent" : "admin_invitation_email_failed",
+    severity: emailDelivered ? "info" : "medium",
+    targetId: String(invitation._id),
+    targetType: "admin_invitation",
+    details: {
+      invitationId: String(invitation._id),
+      newRoles: validRoles,
+      ...(deliveryErrorCode ? { errorCode: deliveryErrorCode } : {}),
+    },
+  }).catch(() => {});
 
   const sanitized = {
     id: String(invitation._id),
@@ -165,7 +228,9 @@ export const createInvitation = async ({
     permissions: invitation.permissions,
     status: invitation.status,
     deliveryStatus: invitation.deliveryStatus,
+    deliveryErrorCode: invitation.deliveryErrorCode,
     deliveryError: invitation.deliveryError,
+    deliveryAttempts: invitation.deliveryAttempts,
     expiresAt: invitation.expiresAt,
     createdAt: invitation.createdAt,
   };
@@ -173,9 +238,8 @@ export const createInvitation = async ({
   return {
     invitation: sanitized,
     emailSent: emailDelivered,
-    operationalBlocker: emailDelivered
-      ? null
-      : "Email infrastructure unavailable (RESEND_API_KEY missing or rejected). Invitation remains pending and requires email transport.",
+    deliveryErrorCode,
+    operationalBlocker: emailDelivered ? null : deliveryError,
   };
 };
 
@@ -228,14 +292,113 @@ export const resendInvitation = async ({
   const expiresAt = new Date(Date.now() + INVITE_TTL_HOURS * 60 * 60 * 1000);
 
   const invitation = await AdminInvitation.findOneAndUpdate(
-    { _id: invitationId, status: { $in: ["pending", "delivery_failed"] } },
+    {
+      _id: invitationId,
+      status: { $in: ["pending", "pending_delivery", "delivery_failed"] },
+    },
     {
       $set: {
         tokenHash,
         expiresAt,
         status: "pending",
-        deliveryStatus: "pending",
+        deliveryStatus: "pending_delivery",
+        deliveryErrorCode: null,
         deliveryError: null,
+      },
+      $inc: { deliveryAttempts: 1 },
+    },
+    { new: true },
+  );
+
+  if (!invitation) {
+    throw new ApiError(
+      StatusCodes.NOT_FOUND,
+      "Pending invitation not found or already accepted/revoked.",
+    );
+  }
+
+  const baseUrl = clientUrl || "http://localhost:5173";
+  const inviteUrl = `${String(baseUrl).replace(/\/+$/, "")}/admin/accept-invite?token=${rawToken}`;
+
+  let require2FA = true;
+  try {
+    const settings = await getPlatformSettings();
+    require2FA = settings?.requireAdmin2FA !== false;
+  } catch {}
+
+  let emailSent = false;
+  try {
+    await sendEmailFn(invitation.email, {
+      inviteUrl,
+      inviterEmail: actor.email,
+      roles: invitation.roles,
+      expiresHours: INVITE_TTL_HOURS,
+      require2FA,
+    });
+    invitation.deliveryStatus = "sent";
+    invitation.deliveryErrorCode = null;
+    invitation.deliveryError = null;
+    await invitation.save();
+    emailSent = true;
+  } catch (err) {
+    const safeErr = sanitizeDeliveryError(err);
+    invitation.deliveryStatus = "pending_delivery";
+    invitation.deliveryErrorCode = safeErr.code;
+    invitation.deliveryError = safeErr.message;
+    await invitation.save();
+  }
+
+  await recordAuditLog({
+    req,
+    actor,
+    action: "invitation.resent",
+    targetType: "admin_invitation",
+    targetId: String(invitation._id),
+    newState: {
+      deliveryStatus: invitation.deliveryStatus,
+      deliveryErrorCode: invitation.deliveryErrorCode,
+      deliveryAttempts: invitation.deliveryAttempts,
+      expiresAt,
+    },
+  });
+
+  return {
+    id: String(invitation._id),
+    email: invitation.email,
+    deliveryStatus: invitation.deliveryStatus,
+    deliveryErrorCode: invitation.deliveryErrorCode,
+    deliveryError: invitation.deliveryError,
+    deliveryAttempts: invitation.deliveryAttempts,
+    emailSent,
+    operationalBlocker: emailSent ? null : invitation.deliveryError,
+    expiresAt: invitation.expiresAt,
+  };
+};
+
+export const generateFallbackInviteLink = async ({
+  req,
+  actor,
+  invitationId,
+}) => {
+  assertSuperAdminActor(actor);
+  if (!isValidObjectId(invitationId)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid invitation ID.");
+  }
+
+  const rawToken = crypto.randomBytes(32).toString("hex");
+  const tokenHash = hashInvitationToken(rawToken);
+  const expiresAt = new Date(Date.now() + INVITE_TTL_HOURS * 60 * 60 * 1000);
+
+  const invitation = await AdminInvitation.findOneAndUpdate(
+    {
+      _id: invitationId,
+      status: { $in: ["pending", "pending_delivery", "delivery_failed"] },
+    },
+    {
+      $set: {
+        tokenHash,
+        expiresAt,
+        status: "pending",
       },
     },
     { new: true },
@@ -251,38 +414,22 @@ export const resendInvitation = async ({
   const baseUrl = clientUrl || "http://localhost:5173";
   const inviteUrl = `${String(baseUrl).replace(/\/+$/, "")}/admin/accept-invite?token=${rawToken}`;
 
-  let emailSent = false;
-  try {
-    await sendEmailFn(invitation.email, {
-      inviteUrl,
-      inviterEmail: actor.email,
-      roles: invitation.roles,
-      expiresHours: INVITE_TTL_HOURS,
-    });
-    invitation.deliveryStatus = "sent";
-    await invitation.save();
-    emailSent = true;
-  } catch (err) {
-    invitation.deliveryStatus = "failed";
-    invitation.deliveryError = err?.message || "Email transport unavailable";
-    await invitation.save();
-  }
-
   await recordAuditLog({
     req,
     actor,
-    action: "invitation.resent",
+    action: "invitation.fallback_link_copied",
     targetType: "admin_invitation",
     targetId: String(invitation._id),
-    newState: { deliveryStatus: invitation.deliveryStatus, expiresAt },
+    newState: {
+      email: invitation.email,
+      expiresAt,
+    },
   });
 
   return {
     id: String(invitation._id),
     email: invitation.email,
-    deliveryStatus: invitation.deliveryStatus,
-    deliveryError: invitation.deliveryError,
-    emailSent,
+    inviteUrl,
     expiresAt: invitation.expiresAt,
   };
 };
@@ -474,6 +621,19 @@ export const acceptInvitation = async ({ req, userId, rawToken }) => {
     },
   });
 
+  await recordSecurityEvent({
+    req,
+    actor: result.updatedUser,
+    type: "admin_invitation_accepted",
+    severity: "info",
+    targetId: String(result.consumed._id),
+    targetType: "admin_invitation",
+    details: {
+      invitationId: String(result.consumed._id),
+      adminRoles: result.updatedUser.adminRoles,
+    },
+  }).catch(() => {});
+
   emitAdminEvent("admin:security", "admin:role:updated", {
     adminId: String(result.updatedUser._id),
     adminRoles: result.updatedUser.adminRoles,
@@ -495,6 +655,7 @@ export const listAdmins = async ({
   const filter = {
     $or: [
       { role: "admin" },
+      { role: { $in: ADMIN_ROLES } },
       { "adminRoles.0": { $exists: true } },
       { adminRole: { $ne: null } },
     ],
@@ -666,6 +827,20 @@ export const updateAdminRoles = async ({
     },
   });
 
+  await recordSecurityEvent({
+    req,
+    actor,
+    type: "role_assignment_changed",
+    severity: "medium",
+    targetId: String(updated.target._id),
+    targetType: "user",
+    details: {
+      previousRoles: updated.previousState?.adminRoles || [],
+      newRoles: updated.target.adminRoles || [],
+      reason,
+    },
+  }).catch(() => {});
+
   emitAdminEvent("admin:security", "admin:role:updated", {
     adminId: String(updated.target._id),
     adminRoles: updated.target.adminRoles,
@@ -711,7 +886,7 @@ export const updateAdminPermissions = async ({
 
   await Session.updateMany(
     { userId: target._id, revoked: false },
-    { $set: { revoked: true } },
+    { $set: { revoked: true, revokedAt: new Date() } },
   );
   await disconnectAdminSockets(target._id);
 
@@ -725,6 +900,20 @@ export const updateAdminPermissions = async ({
     previousState,
     newState: { adminPermissions: grants, adminPermissionDenials: denials },
   });
+
+  await recordSecurityEvent({
+    req,
+    actor,
+    type: "permission_assignment_changed",
+    severity: "medium",
+    targetId: String(target._id),
+    targetType: "user",
+    details: {
+      previousPermissions: previousState.adminPermissions,
+      newPermissions: grants,
+      reason,
+    },
+  }).catch(() => {});
 
   return formatAdminSummary(target);
 };
@@ -806,6 +995,22 @@ export const updateAdminAccountStatus = async ({
     previousState: res.previousState,
     newState: { status },
   });
+
+  if (status !== "active") {
+    await recordSecurityEvent({
+      req,
+      actor,
+      type: "admin_account_locked",
+      severity: "high",
+      targetId: String(res.target._id),
+      targetType: "user",
+      details: {
+        previousValue: res.previousState?.status,
+        newValue: status,
+        reason,
+      },
+    }).catch(() => {});
+  }
 
   return formatAdminSummary(res.target);
 };

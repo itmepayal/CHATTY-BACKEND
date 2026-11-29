@@ -6,6 +6,7 @@ import ApiError from "../../../shared/errors/api-error.js";
 import Session from "../../auth/models/session.model.js";
 import User from "../../users/models/users.model.js";
 import { recordAuditLog } from "../audit/services/admin-audit.service.js";
+import { recordSecurityEvent } from "../security/services/security-event.service.js";
 import {
   io,
   disconnectUser,
@@ -114,6 +115,7 @@ export const revokeSession = asyncHandler(async (req, res) => {
 
   const reason = req.body?.reason || "Revoked by administrator";
   session.revoked = true;
+  session.revokedAt = new Date();
   await session.save();
 
   io.to(String(session.userId)).emit("session:revoked", {
@@ -131,6 +133,16 @@ export const revokeSession = asyncHandler(async (req, res) => {
     reason,
     metadata: { userId: String(session.userId), ip: session.ip },
   });
+
+  await recordSecurityEvent({
+    req,
+    actor: req.user,
+    type: "session_revoked",
+    severity: "info",
+    targetId: String(session._id),
+    targetType: "session",
+    details: { sessionId: String(session._id), reason },
+  }).catch(() => {});
 
   emitAdminEvent("admin:security", "admin:session:revoked", {
     sessionId: String(session._id),
@@ -163,7 +175,7 @@ export const revokeAllUserSessions = asyncHandler(async (req, res) => {
   const reason = req.body?.reason || "All sessions revoked by administrator";
   const result = await Session.updateMany(
     { userId, revoked: false },
-    { $set: { revoked: true } },
+    { $set: { revoked: true, revokedAt: new Date() } },
   );
   user.tokenVersion = (user.tokenVersion || 0) + 1;
   await user.save({ validateBeforeSave: false });
@@ -180,6 +192,16 @@ export const revokeAllUserSessions = asyncHandler(async (req, res) => {
     reason,
     metadata: { modifiedCount: result.modifiedCount },
   });
+
+  await recordSecurityEvent({
+    req,
+    actor: req.user,
+    type: "session_revoked",
+    severity: "info",
+    targetId: String(userId),
+    targetType: "user",
+    details: { reason, recordCount: result.modifiedCount },
+  }).catch(() => {});
 
   emitAdminEvent("admin:security", "admin:session:revoked_all", {
     userId: String(userId),

@@ -3,7 +3,6 @@ import { accessToken as accessTokenSecret } from "../../auth/constants/auth.cons
 import { PERMISSIONS } from "../rbac/permissions.registry.js";
 import { userHasAnyPermission } from "../rbac/permission.service.js";
 import { authorizeAdminRequest } from "../rbac/authorization.service.js";
-import os from "os";
 
 let adminNamespaceRef = null;
 let healthTimer = null;
@@ -13,7 +12,7 @@ const CHANNEL_PERMISSIONS = Object.freeze({
   "admin:users": PERMISSIONS.USERS_READ,
   "admin:moderation": PERMISSIONS.REPORTS_READ,
   "admin:calls": PERMISSIONS.CALLS_READ,
-  "admin:security": [PERMISSIONS.SECURITY_MANAGE, PERMISSIONS.AUDIT_READ],
+  "admin:security": [PERMISSIONS.SECURITY_READ, PERMISSIONS.SECURITY_MANAGE],
   "admin:audit": PERMISSIONS.AUDIT_READ,
   "admin:health": PERMISSIONS.SYSTEM_HEALTH_READ,
 });
@@ -148,17 +147,26 @@ export const registerAdminSocketNamespace = (io, onlineUsersMap) => {
   });
 
   if (!healthTimer) {
-    healthTimer = setInterval(() => {
+    healthTimer = setInterval(async () => {
       if (!adminNamespaceRef || adminNamespaceRef.sockets.size === 0) return;
-      const mem = process.memoryUsage();
-      adminNamespaceRef.to("admin:health").emit("system:health:heartbeat", {
-        timestamp: new Date().toISOString(),
-        uptimeSec: Math.round(process.uptime()),
-        onlineUsersCount: onlineUsersMap?.size ?? 0,
-        heapUsedMb: Number((mem.heapUsed / 1024 / 1024).toFixed(2)),
-        rssMb: Number((mem.rss / 1024 / 1024).toFixed(2)),
-        loadAvg1m: Number(os.loadavg()[0].toFixed(2)),
-      });
+      try {
+        const { collectSystemMetrics } = await import(
+          "../system/system-health.service.js"
+        );
+        const metrics = collectSystemMetrics();
+        adminNamespaceRef.to("admin:health").emit("system:health:heartbeat", {
+          timestamp: new Date().toISOString(),
+          uptimeSec: metrics.uptimeSec,
+          onlineUsersCount: onlineUsersMap?.size ?? 0,
+          heapUsedMb: metrics.memory.heapUsedMb,
+          heapLimitMb: metrics.memory.heapLimitMb,
+          heapUsagePct: metrics.memory.heapUsagePct,
+          rssMb: metrics.memory.rssMb,
+          cpuPercent: metrics.cpu.utilizationPct,
+          loadAvg1m: metrics.cpu.loadAvg1m,
+          eventLoopMeanMs: metrics.eventLoop.meanMs,
+        });
+      } catch {}
     }, 15000);
     if (typeof healthTimer.unref === "function") {
       healthTimer.unref();

@@ -77,8 +77,7 @@ export const enrollAdminMfa = asyncHandler(async (req, res) => {
   const result = await adminAuthService.enrollAdminMfa({
     enrollmentToken: req.body.enrollmentToken,
     code: req.body.code,
-    userAgent: req.headers["user-agent"],
-    ip: getIp(req),
+    ...ctx(req),
   });
 
   setAuthCookies(res, result.accessToken, result.refreshToken);

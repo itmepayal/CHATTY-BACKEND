@@ -1,76 +1,74 @@
-import mongoose from "mongoose";
-import os from "os";
 import { StatusCodes } from "http-status-codes";
 import asyncHandler from "../../../middlewares/asyncHandler.middleware.js";
 import ApiResponse from "../../../shared/responses/api-response.js";
-import { io, onlineUsers } from "../../../infrastructure/socket/socket.js";
-import { geminiApiKey } from "../../../shared/constants/app.constants.js";
-
-const READY_STATES = {
-  0: "disconnected",
-  1: "connected",
-  2: "connecting",
-  3: "disconnecting",
-};
+import { getEmailHealth as checkEmailHealth } from "../../../infrastructure/email/email-service.js";
+import { recordAuditLog } from "../audit/services/admin-audit.service.js";
+import {
+  getHealthHistory,
+  getHealthIncidents,
+  getSystemHealthSnapshot,
+} from "./system-health.service.js";
 
 export const getSystemHealth = asyncHandler(async (_req, res) => {
-  const mem = process.memoryUsage();
-  const dbState = mongoose.connection.readyState;
+  const snapshot = await getSystemHealthSnapshot({ forceProbe: false });
+  return new ApiResponse(
+    StatusCodes.OK,
+    {
+      ...snapshot,
+      history: getHealthHistory(),
+      incidents: getHealthIncidents(),
+    },
+    "System health report fetched.",
+  ).send(res);
+});
 
-  let dbPingOk = false;
-  let dbLatencyMs = null;
-  if (dbState === 1 && mongoose.connection.db) {
-    const start = Date.now();
-    try {
-      await mongoose.connection.db.admin().ping();
-      dbPingOk = true;
-      dbLatencyMs = Date.now() - start;
-    } catch {
-      dbPingOk = false;
-    }
-  }
+export const probeSystemHealth = asyncHandler(async (req, res) => {
+  const snapshot = await getSystemHealthSnapshot({ forceProbe: true });
 
-  const adminNsp = io?.of("/admin");
+  await recordAuditLog({
+    req,
+    actor: req.user,
+    action: "system.health.probe",
+    targetType: "system",
+    targetId: "health",
+    newState: {
+      status: snapshot.status,
+      affectedCount: snapshot.affectedCount,
+    },
+  }).catch(() => {});
 
   return new ApiResponse(
     StatusCodes.OK,
     {
-      status: dbPingOk ? "healthy" : "degraded",
-      timestamp: new Date().toISOString(),
-      process: {
-        uptimeSec: Math.round(process.uptime()),
-        nodeVersion: process.version,
-        pid: process.pid,
-        memory: {
-          rssMb: Number((mem.rss / 1024 / 1024).toFixed(2)),
-          heapTotalMb: Number((mem.heapTotal / 1024 / 1024).toFixed(2)),
-          heapUsedMb: Number((mem.heapUsed / 1024 / 1024).toFixed(2)),
-          externalMb: Number((mem.external / 1024 / 1024).toFixed(2)),
-        },
-        cpuLoadAvg: os.loadavg().map((v) => Number(v.toFixed(2))),
-      },
-      database: {
-        status: READY_STATES[dbState] || "unknown",
-        pingOk: dbPingOk,
-        latencyMs: dbLatencyMs,
-        host: mongoose.connection.host || null,
-        name: mongoose.connection.name || null,
-      },
-      socketIo: {
-        connectedSockets: io?.engine?.clientsCount ?? 0,
-        onlineUniqueUsers: onlineUsers.size,
-        adminNamespaceSockets: adminNsp ? adminNsp.sockets.size : 0,
-      },
-      integrations: {
-        geminiConfigured: Boolean(geminiApiKey),
-        cloudinaryConfigured: Boolean(
-          process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY,
-        ),
-        turnServerConfigured: Boolean(process.env.TURN_URL || process.env.TURN_USERNAME),
-        resendConfigured: Boolean(process.env.RESEND_API_KEY || process.env.SMTP_HOST),
-        redisConfigured: Boolean(process.env.REDIS_URL),
-      },
+      ...snapshot,
+      history: getHealthHistory(),
+      incidents: getHealthIncidents(),
     },
-    "System health report fetched.",
+    "Live system health probe completed.",
+  ).send(res);
+});
+
+export const getSystemHealthHistory = asyncHandler(async (_req, res) => {
+  return new ApiResponse(
+    StatusCodes.OK,
+    { samples: getHealthHistory() },
+    "System health history fetched.",
+  ).send(res);
+});
+
+export const getSystemHealthIncidents = asyncHandler(async (_req, res) => {
+  return new ApiResponse(
+    StatusCodes.OK,
+    { incidents: getHealthIncidents() },
+    "System health incidents fetched.",
+  ).send(res);
+});
+
+export const getEmailHealth = asyncHandler(async (_req, res) => {
+  const health = await checkEmailHealth({ live: true });
+  return new ApiResponse(
+    StatusCodes.OK,
+    health,
+    "Email delivery health retrieved.",
   ).send(res);
 });

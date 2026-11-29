@@ -65,6 +65,15 @@ export const loginAdmin = async ({ email, password, userAgent, ip, req }) => {
       email: normalizedEmail,
       details: { reason: "unknown_email" },
     });
+    await recordAuditLog({
+      req,
+      actorLabel: normalizedEmail || "anonymous",
+      action: "admin.login_failed",
+      targetType: "auth",
+      status: "failure",
+      failureCode: "UNKNOWN_EMAIL",
+      metadata: { email: normalizedEmail },
+    }).catch(() => {});
     throw new ApiError(StatusCodes.UNAUTHORIZED, "Invalid admin credentials.");
   }
 
@@ -79,6 +88,15 @@ export const loginAdmin = async ({ email, password, userAgent, ip, req }) => {
       email: user.email,
       details: { reason: "wrong_password" },
     });
+    await recordAuditLog({
+      req,
+      actor: user,
+      action: "admin.login_failed",
+      targetType: "auth",
+      targetId: String(user._id),
+      status: "failure",
+      failureCode: "INVALID_PASSWORD",
+    }).catch(() => {});
     throw new ApiError(StatusCodes.UNAUTHORIZED, "Invalid admin credentials.");
   }
 
@@ -153,6 +171,21 @@ export const loginAdmin = async ({ email, password, userAgent, ip, req }) => {
   await user
     .updateOne({ $set: { lastLoginAt: now, lastAdminLoginAt: now, failedLoginCount: 0 } })
     .catch(() => {});
+  await recordSecurityEvent({
+    req,
+    actor: user,
+    type: "admin_login_success",
+    severity: "info",
+    userId: user._id,
+    email: user.email,
+    ip,
+    userAgent,
+    details: {
+      adminRoles: roleCheck.roles,
+      permissionCount: resolveEffectivePermissions(user).length,
+      authenticationMethod: "password",
+    },
+  }).catch(() => {});
   await recordAuditLog({
     req,
     actor: user,
@@ -169,12 +202,13 @@ export const loginAdmin = async ({ email, password, userAgent, ip, req }) => {
   };
 };
 
-export const enrollAdminMfa = async ({ enrollmentToken, code, userAgent, ip }) =>
+export const enrollAdminMfa = async ({ enrollmentToken, code, userAgent, ip, req = null }) =>
   twoFactorService.completeAdminMfaEnrollment({
     enrollmentToken,
     code,
     userAgent,
     ip,
+    req,
   });
 
 export const verifyAdmin2FA = async ({
@@ -202,16 +236,34 @@ export const verifyAdmin2FA = async ({
       useRecoveryCode,
       userAgent,
       ip,
+      req,
     });
   } catch (err) {
-    await recordSecurityEvent({
-      req,
-      type: "admin_2fa_failed",
-      severity: "high",
-      userId: candidate._id,
-      email: candidate.email,
-      details: { message: err?.message || "2FA verification failed" },
-    });
+    if (err?.statusCode !== StatusCodes.TOO_MANY_REQUESTS) {
+      await recordSecurityEvent({
+        req,
+        actor: candidate,
+        type: "admin_2fa_failed",
+        severity: "medium",
+        userId: candidate._id,
+        email: candidate.email,
+        ip,
+        userAgent,
+        details: {
+          reason: err?.message || "2FA verification failed",
+          adminRoles: roleCheck.roles,
+        },
+      });
+      await recordAuditLog({
+        req,
+        actor: candidate,
+        action: "admin.2fa_failed",
+        targetType: "auth",
+        targetId: String(candidate._id),
+        status: "failure",
+        failureCode: "INVALID_2FA_CODE",
+      }).catch(() => {});
+    }
     throw err;
   }
 
@@ -220,15 +272,6 @@ export const verifyAdmin2FA = async ({
       $set: { lastLoginAt: new Date(), lastAdminLoginAt: new Date(), failedLoginCount: 0 },
     })
     .catch(() => {});
-
-  await recordAuditLog({
-    req,
-    actor: candidate,
-    action: "admin.login_2fa",
-    targetType: "auth",
-    targetId: String(candidate._id),
-    metadata: { adminRoles: roleCheck.roles, twoFactor: true },
-  });
 
   return {
     ...result,

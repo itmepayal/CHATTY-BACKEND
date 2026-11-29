@@ -506,8 +506,9 @@ export function registerCallHandlers(
         if (platformSettings?.callsEnabled === false) {
           return reply({
             ok: false,
+            code: "CALLING_DISABLED",
             reason: "calls-disabled",
-            message: "Audio and video calling is currently disabled.",
+            message: "Audio & Video Calling is currently disabled by the administrator.",
           });
         }
 
@@ -674,8 +675,9 @@ export function registerCallHandlers(
       if (platformSettings?.callsEnabled === false) {
         return reply({
           ok: false,
+          code: "CALLING_DISABLED",
           reason: "calls-disabled",
-          message: "Audio and video calling is currently disabled.",
+          message: "Audio & Video Calling is currently disabled by the administrator.",
         });
       }
       const callId = payload?.callId;
@@ -1386,7 +1388,12 @@ export function registerCallHandlers(
       const reply = typeof ack === "function" ? ack : () => {};
       const platformSettings = await getPlatformSettings().catch(() => null);
       if (platformSettings?.callsEnabled === false) {
-        return reply({ ok: false, reason: "calls-disabled" });
+        return reply({
+          ok: false,
+          code: "CALLING_DISABLED",
+          reason: "calls-disabled",
+          message: "Audio & Video Calling is currently disabled by the administrator.",
+        });
       }
       if (platformSettings?.aiAssistantEnabled === false) {
         return reply({

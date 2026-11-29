@@ -13,7 +13,12 @@ import {
   verifyAdminMfaEnrollmentToken,
 } from "../helpers/totp.js";
 import User from "../../users/models/users.model.js";
-import { isAdminAccount, validateUserRoleInvariants } from "../../admin/rbac/permission.service.js";
+import {
+  getNormalizedUserAdminRoles,
+  isAdminAccount,
+  resolveEffectivePermissions,
+  validateUserRoleInvariants,
+} from "../../admin/rbac/permission.service.js";
 import { recordAuditLog } from "../../admin/audit/services/admin-audit.service.js";
 import { recordSecurityEvent } from "../../admin/security/services/security-event.service.js";
 import {
@@ -117,6 +122,7 @@ export const verifyLogin2FA = async ({
   useRecoveryCode,
   userAgent,
   ip,
+  req = null,
 }) => {
   validate2FAVerifyLoginInput({ challengeToken, code });
 
@@ -161,7 +167,24 @@ export const verifyLogin2FA = async ({
     }
   }
 
-  checkRateLimit(user._id);
+  try {
+    checkRateLimit(user._id);
+  } catch (rateErr) {
+    if (isAdminAccount(user)) {
+      await recordSecurityEvent({
+        req,
+        actor: user,
+        type: "admin_2fa_lockout",
+        severity: "high",
+        userId: user._id,
+        email: user.email,
+        ip,
+        userAgent,
+        details: { reason: "too_many_2fa_attempts" },
+      }).catch(() => {});
+    }
+    throw rateErr;
+  }
 
   if (useRecoveryCode) {
     const idx = await consumeRecoveryCode(
@@ -207,19 +230,47 @@ export const verifyLogin2FA = async ({
   });
 
   if (isAdminAccount(user)) {
+    const adminRoles = getNormalizedUserAdminRoles(user);
+    const permissionCount = resolveEffectivePermissions(user).length;
+    if (useRecoveryCode) {
+      await recordSecurityEvent({
+        req,
+        actor: user,
+        type: "admin_2fa_recovery_used",
+        severity: "medium",
+        userId: user._id,
+        email: user.email,
+        ip,
+        userAgent,
+        details: {
+          adminRoles,
+          permissionCount,
+          authenticationMethod: "recovery_code",
+        },
+      }).catch(() => {});
+    }
     await recordSecurityEvent({
+      req,
+      actor: user,
       type: "admin_login_success",
-      severity: "low",
+      severity: "info",
       userId: user._id,
       email: user.email,
-      details: { adminRoles: user.adminRoles },
+      ip,
+      userAgent,
+      details: {
+        adminRoles,
+        permissionCount,
+        authenticationMethod: useRecoveryCode ? "recovery_code" : "totp",
+      },
     }).catch(() => {});
     await recordAuditLog({
+      req,
       actor: user,
       action: "admin.login_2fa",
       targetType: "auth",
       targetId: String(user._id),
-      metadata: { twoFactor: true },
+      metadata: { adminRoles, twoFactor: true },
     }).catch(() => {});
   }
 
@@ -235,6 +286,7 @@ export const completeAdminMfaEnrollment = async ({
   code,
   userAgent,
   ip,
+  req = null,
 }) => {
   validate2FAVerifyLoginInput({ challengeToken: enrollmentToken, code });
 
@@ -270,7 +322,24 @@ export const completeAdminMfaEnrollment = async ({
     );
   }
 
-  checkRateLimit(user._id);
+  try {
+    checkRateLimit(user._id);
+  } catch (rateErr) {
+    if (isAdminAccount(user)) {
+      await recordSecurityEvent({
+        req,
+        actor: user,
+        type: "admin_2fa_lockout",
+        severity: "high",
+        userId: user._id,
+        email: user.email,
+        ip,
+        userAgent,
+        details: { reason: "too_many_2fa_attempts" },
+      }).catch(() => {});
+    }
+    throw rateErr;
+  }
   const valid = verifyTotpToken(String(code).trim(), user.twoFactorPendingSecret);
   if (!valid) {
     recordFail(user._id);
@@ -300,7 +369,26 @@ export const completeAdminMfaEnrollment = async ({
     adminAuthorizationVersion: user.adminAuthorizationVersion ?? 0,
   });
 
+  const adminRoles = getNormalizedUserAdminRoles(user);
+  const permissionCount = resolveEffectivePermissions(user).length;
+  await recordSecurityEvent({
+    req,
+    actor: user,
+    type: "admin_login_success",
+    severity: "info",
+    userId: user._id,
+    email: user.email,
+    ip,
+    userAgent,
+    details: {
+      adminRoles,
+      permissionCount,
+      authenticationMethod: "totp_enrollment",
+    },
+  }).catch(() => {});
+
   await recordAuditLog({
+    req,
     actor: user,
     action: "admin.mfa_enrolled",
     targetType: "auth",

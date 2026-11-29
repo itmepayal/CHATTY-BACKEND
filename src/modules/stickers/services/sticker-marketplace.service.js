@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import mongoose from "mongoose";
 import StickerCategory from "../models/sticker-category.model.js";
 import StickerPack, { PACK_STATUSES } from "../models/sticker-pack.model.js";
@@ -162,19 +163,29 @@ export const getMarketplaceFeed = async ({
   category = "",
   search = "",
   filter = "all", // "all" | "featured" | "trending" | "popular" | "newest" | "free" | "premium"
+  sort: sortParam = "",
+  status: statusParam = PACK_STATUSES.PUBLISHED,
+  includeAllStatuses = false,
   page = 1,
   limit = 24,
   userId = null,
 } = {}) => {
-  const query = { status: PACK_STATUSES.PUBLISHED };
+  const query = {};
+  if (includeAllStatuses) {
+    if (statusParam && statusParam !== "all") {
+      query.status = statusParam;
+    }
+  } else {
+    query.status = PACK_STATUSES.PUBLISHED;
+  }
 
   if (category && category !== "all") {
     query.category = category.toLowerCase().trim();
   }
 
   if (search && search.trim()) {
-    const s = search.trim();
-    const regex = new RegExp(s, "i");
+    const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(escaped, "i");
 
     // Search matching individual stickers to also include their parent packs
     const matchingStickers = await Sticker.find({
@@ -188,6 +199,8 @@ export const getMarketplaceFeed = async ({
 
     query.$or = [
       { name: regex },
+      { slug: regex },
+      { creatorName: regex },
       { tags: { $in: [regex] } },
       { description: regex },
       { _id: { $in: matchingPackIds } },
@@ -199,10 +212,21 @@ export const getMarketplaceFeed = async ({
   if (filter === "free") query.isPremium = false;
   if (filter === "premium") query.isPremium = true;
 
-  let sort = { displayOrder: 1, isFeatured: -1, createdAt: -1 };
-  if (filter === "popular") sort = { installedCount: -1, usageCount: -1, displayOrder: 1 };
-  if (filter === "trending") sort = { isTrending: -1, usageCount: -1, updatedAt: -1 };
-  if (filter === "newest") sort = { createdAt: -1 };
+  let sort = { displayOrder: 1, isFeatured: -1, createdAt: -1, _id: -1 };
+  const effectiveSort = sortParam || filter;
+  if (effectiveSort === "popular") {
+    sort = { installedCount: -1, usageCount: -1, displayOrder: 1, _id: -1 };
+  } else if (effectiveSort === "trending") {
+    sort = { isTrending: -1, usageCount: -1, updatedAt: -1, _id: -1 };
+  } else if (effectiveSort === "newest") {
+    sort = { createdAt: -1, _id: -1 };
+  } else if (effectiveSort === "oldest") {
+    sort = { createdAt: 1, _id: 1 };
+  } else if (effectiveSort === "name") {
+    sort = { name: 1, _id: 1 };
+  } else if (effectiveSort === "stickers_count") {
+    sort = { stickersCount: -1, _id: -1 };
+  }
 
   const parsedPage = Math.max(1, Number(page) || 1);
   const parsedLimit = Math.max(1, Math.min(100, Number(limit) || 24));
@@ -451,7 +475,9 @@ export const getUserLibrary = async (userId) => {
       .lean();
   }
 
-  const validEntries = libraryEntries.filter((le) => le.packId);
+  const validEntries = libraryEntries.filter(
+    (le) => le.packId && le.packId.status === PACK_STATUSES.PUBLISHED,
+  );
   const packIds = validEntries.map((le) => le.packId._id);
 
   const allStickers = await Sticker.find({ packId: { $in: packIds } })
@@ -686,28 +712,35 @@ export const getDiscoverFeed = async (userId = null) => {
 /**
  * Returns categories enriched with real published pack counts and previews.
  */
-export const getCategoriesWithCounts = async () => {
-  const categories = await StickerCategory.find({ isActive: true })
-    .sort({ displayOrder: 1 })
+export const getCategoriesWithCounts = async ({ includeInactive = false } = {}) => {
+  const catFilter = includeInactive ? {} : { isActive: true };
+  const categories = await StickerCategory.find(catFilter)
+    .sort({ displayOrder: 1, name: 1 })
     .lean();
 
+  const packMatch = includeInactive ? {} : { status: PACK_STATUSES.PUBLISHED };
   const packCounts = await StickerPack.aggregate([
-    { $match: { status: PACK_STATUSES.PUBLISHED } },
+    { $match: packMatch },
     {
       $group: {
         _id: "$category",
         count: { $sum: 1 },
+        publishedCount: {
+          $sum: { $cond: [{ $eq: ["$status", PACK_STATUSES.PUBLISHED] }, 1, 0] },
+        },
         packIds: { $push: "$_id" },
       },
     },
   ]);
 
   const countMap = new Map();
+  const publishedCountMap = new Map();
   const packIdsByCategory = new Map();
   for (const pc of packCounts) {
     if (pc._id) {
       const slugKey = String(pc._id).toLowerCase();
       countMap.set(slugKey, pc.count);
+      publishedCountMap.set(slugKey, pc.publishedCount);
       packIdsByCategory.set(slugKey, pc.packIds);
     }
   }
@@ -716,6 +749,7 @@ export const getCategoriesWithCounts = async () => {
     categories.map(async (cat) => {
       const slug = cat.slug?.toLowerCase();
       const packsCount = countMap.get(slug) || 0;
+      const publishedPacksCount = publishedCountMap.get(slug) || 0;
       const packIds = packIdsByCategory.get(slug) || [];
       let previewStickers = [];
       if (packIds.length > 0) {
@@ -726,8 +760,10 @@ export const getCategoriesWithCounts = async () => {
       }
       return {
         ...cat,
+        id: String(cat._id),
         packsCount,
         packCount: packsCount,
+        publishedPacksCount,
         previews: previewStickers.map((s) => s.thumbnailUrl || s.url),
       };
     }),
@@ -740,88 +776,164 @@ export const getCategoriesWithCounts = async () => {
  * Administrative Sticker Asset Integrity Diagnostic Report
  * Validates actual physical assets on disk, MIME types, accessibility, and database links.
  */
+const __stickerServiceDir = path.dirname(fileURLToPath(import.meta.url));
+const ALLOWED_STICKER_FORMATS = new Set(["png", "webp", "gif", "svg"]);
+
 export const getStickerAssetIntegrityReport = async () => {
-  const packs = await StickerPack.find({ status: PACK_STATUSES.PUBLISHED }).lean();
-  const stickers = await Sticker.find().lean();
+  const [packs, stickers] = await Promise.all([
+    StickerPack.find().sort({ displayOrder: 1, createdAt: -1 }).lean(),
+    Sticker.find().lean(),
+  ]);
 
   const cwd = process.cwd();
-  const publicDirs = [
-    path.resolve(cwd, "server/public"),
-    path.resolve(cwd, "client/public"),
-    path.resolve(cwd, "public"),
-  ];
+  const publicDirs = Array.from(
+    new Set([
+      path.resolve(__stickerServiceDir, "../../../../public"),
+      path.resolve(__stickerServiceDir, "../../../../../client/public"),
+      path.resolve(cwd, "public"),
+      path.resolve(cwd, "server/public"),
+      path.resolve(cwd, "client/public"),
+    ]),
+  );
 
   const fileExistsOnDisk = (assetUrl) => {
     if (!assetUrl || typeof assetUrl !== "string") return false;
-    if (assetUrl.startsWith("http://") || assetUrl.startsWith("https://")) return true;
-    
-    const cleanRel = assetUrl.startsWith("/") ? assetUrl.slice(1) : assetUrl;
+    const trimmed = assetUrl.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return true;
+
+    const cleanRel = trimmed.startsWith("/") ? trimmed.slice(1) : trimmed;
+    if (cleanRel.includes("..")) return false;
+
     for (const pDir of publicDirs) {
       const fullPath = path.resolve(pDir, cleanRel);
+      if (!fullPath.startsWith(pDir)) continue;
       if (fs.existsSync(fullPath)) return true;
     }
     return false;
   };
 
+  const resolveExt = (urlStr, fallbackFmt) => {
+    if (!urlStr || typeof urlStr !== "string") return "";
+    const cleanUrl = urlStr.split("?")[0].split("#")[0];
+    const ext = path.extname(cleanUrl).replace(".", "").toLowerCase();
+    return ext || (fallbackFmt ? String(fallbackFmt).toLowerCase() : "");
+  };
+
   let validStickerAssets = 0;
   let missingAssets = 0;
+  let invalidFormatCount = 0;
   let missingThumbnails = 0;
   let animatedStickers = 0;
   const brokenAssetUrls = [];
   const invalidFormats = [];
-  const ALLOWED_FORMATS = new Set(["png", "webp", "gif", "svg"]);
+
+  const stickersByPack = new Map();
+  for (const s of stickers) {
+    const pid = String(s.packId);
+    if (!stickersByPack.has(pid)) stickersByPack.set(pid, []);
+    stickersByPack.get(pid).push(s);
+  }
 
   const packReport = packs.map((p) => {
     const packCoverValid = fileExistsOnDisk(p.coverUrl);
     if (!packCoverValid) {
-      brokenAssetUrls.push({ type: "pack_cover", id: p._id, name: p.name, url: p.coverUrl });
+      brokenAssetUrls.push({
+        type: "pack_cover",
+        id: p._id,
+        name: p.name,
+        url: p.coverUrl,
+      });
     }
-    const packStickers = stickers.filter((s) => String(s.packId) === String(p._id));
+
+    const packStickers = stickersByPack.get(String(p._id)) || [];
     let packMissingCount = 0;
+    let packInvalidCount = 0;
 
     for (const s of packStickers) {
       const assetOk = fileExistsOnDisk(s.url);
+      const ext = resolveExt(s.url, s.format);
+      const formatValid = !ext || ALLOWED_STICKER_FORMATS.has(ext);
       const thumbOk = fileExistsOnDisk(s.thumbnailUrl || s.url);
-      if (assetOk) {
-        validStickerAssets++;
-      } else {
+
+      if (!assetOk) {
         missingAssets++;
         packMissingCount++;
-        brokenAssetUrls.push({ type: "sticker", id: s._id, name: s.name, packName: p.name, url: s.url });
+        brokenAssetUrls.push({
+          type: "sticker",
+          id: s._id,
+          name: s.name,
+          packName: p.name,
+          url: s.url,
+        });
+      } else if (!formatValid) {
+        invalidFormatCount++;
+        packInvalidCount++;
+        invalidFormats.push({ id: s._id, name: s.name, format: ext });
+      } else {
+        validStickerAssets++;
       }
 
       if (!thumbOk) missingThumbnails++;
-      if (s.isAnimated || s.format === "gif") animatedStickers++;
-
-      const ext = s.url ? path.extname(s.url).replace(".", "").toLowerCase() : "";
-      if (ext && !ALLOWED_FORMATS.has(ext)) {
-        invalidFormats.push({ id: s._id, name: s.name, format: ext });
-      }
+      if (s.isAnimated || s.format === "gif" || ext === "gif") animatedStickers++;
     }
 
     return {
-      id: p._id,
+      id: String(p._id),
       name: p.name,
       slug: p.slug,
+      status: p.status,
       coverUrl: p.coverUrl,
       coverValid: packCoverValid,
       stickersCount: packStickers.length,
       missingStickers: packMissingCount,
-      isComplete: packCoverValid && packMissingCount === 0 && packStickers.length > 0,
+      invalidStickers: packInvalidCount,
+      isComplete:
+        packCoverValid &&
+        packMissingCount === 0 &&
+        packInvalidCount === 0 &&
+        packStickers.length > 0,
     };
   });
+
+  // Also account for any orphaned stickers whose packId no longer exists
+  const packIdSet = new Set(packs.map((p) => String(p._id)));
+  for (const s of stickers) {
+    if (packIdSet.has(String(s.packId))) continue;
+    const assetOk = fileExistsOnDisk(s.url);
+    const ext = resolveExt(s.url, s.format);
+    const formatValid = !ext || ALLOWED_FORMATS.has(ext);
+    if (!assetOk) {
+      missingAssets++;
+      brokenAssetUrls.push({
+        type: "orphaned_sticker",
+        id: s._id,
+        name: s.name,
+        url: s.url,
+      });
+    } else if (!formatValid) {
+      invalidFormatCount++;
+      invalidFormats.push({ id: s._id, name: s.name, format: ext });
+    } else {
+      validStickerAssets++;
+    }
+    if (!fileExistsOnDisk(s.thumbnailUrl || s.url)) missingThumbnails++;
+    if (s.isAnimated || s.format === "gif" || ext === "gif") animatedStickers++;
+  }
 
   const packsWithIncompleteArtwork = packReport.filter((p) => !p.isComplete).length;
 
   return {
     timestamp: new Date().toISOString(),
     totalPacks: packs.length,
+    publishedPacks: packs.filter((p) => p.status === PACK_STATUSES.PUBLISHED).length,
     totalStickers: stickers.length,
     validStickerAssets,
     missingAssets,
     missingThumbnails,
     animatedStickers,
-    invalidFormats: invalidFormats.length,
+    invalidFormats: invalidFormatCount,
+    invalidFormatDetails: invalidFormats,
     packsWithIncompleteArtwork,
     brokenAssetUrls,
     packs: packReport,
