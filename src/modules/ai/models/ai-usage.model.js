@@ -17,10 +17,6 @@ const aiUsageSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
-    imageGenerations: {
-      type: Number,
-      default: 0,
-    },
     voiceMinutes: {
       type: Number,
       default: 0,
@@ -31,7 +27,6 @@ const aiUsageSchema = new mongoose.Schema(
     },
     quotaLimits: {
       text: { type: Number, default: 500 },
-      images: { type: Number, default: 50 },
       voiceMinutes: { type: Number, default: 60 },
       analysis: { type: Number, default: 200 },
     },

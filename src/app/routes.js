@@ -5,6 +5,8 @@ import messageRoutes from "../modules/messaging/routes/message.routes.js";
 import scheduledRoutes from "../modules/messaging/routes/scheduled.routes.js";
 import groupRoutes from "../modules/groups/routes/group.routes.js";
 import aiRoutes from "../modules/ai/routes/ai.routes.js";
+import taskRoutes from "../modules/ai/routes/tasks.routes.js";
+import reminderRoutes from "../modules/ai/routes/reminders.routes.js";
 import callRoutes from "../modules/calling/routes/call.routes.js";
 import groupCallRoutes from "../modules/calling/routes/group-call.routes.js";
 import contactRoutes from "../modules/contacts/routes/contact.routes.js";
@@ -19,14 +21,16 @@ import badgeRoutes from "../modules/badges/routes/badge.routes.js";
 import stickerRoutes from "../modules/stickers/routes/sticker.routes.js";
 import adminRoutes from "../modules/admin/routes/admin.routes.js";
 import { getPublicPlatformSettings } from "../modules/admin/settings/admin-settings.controller.js";
+import landingContentRoutes from "../modules/landing/landing-content.routes.js";
 
 const router = Router();
 
 router.get(["/health", "/healthz", "/live", "/livez", "/ready", "/readyz"], (req, res) => {
-  res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+  res.status(200).json({ ok: true, status: "ok", timestamp: new Date().toISOString() });
 });
 
 router.get("/settings/public", getPublicPlatformSettings);
+router.use("/landing", landingContentRoutes);
 
 router.use("/auth", authRoutes);
 router.use("/users", userRoutes);
@@ -40,6 +44,8 @@ router.use("/messages", messageRoutes);
 router.use("/scheduled", scheduledRoutes);
 router.use("/groups", groupRoutes);
 router.use("/ai", aiRoutes);
+router.use("/tasks", taskRoutes);
+router.use("/reminders", reminderRoutes);
 router.use("/calls", callRoutes);
 router.use("/v1/calls", callRoutes);
 router.use("/group-calls", groupCallRoutes);

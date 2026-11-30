@@ -16,7 +16,6 @@ const resolveDefaultQuotas = async () => {
       if (settings?.defaultAiMonthlyQuota) {
         return {
           text: Number(settings.defaultAiMonthlyQuota.text ?? 500),
-          images: Number(settings.defaultAiMonthlyQuota.images ?? 50),
           voiceMinutes: Number(settings.defaultAiMonthlyQuota.voiceMinutes ?? 60),
           analysis: Number(settings.defaultAiMonthlyQuota.analysis ?? 200),
         };
@@ -34,13 +33,11 @@ export const trackUsage = async ({ userId, type = "text", count = 1 }) => {
   const defaultQuotas = await resolveDefaultQuotas();
 
   const incField =
-    type === "image"
-      ? { imageGenerations: count }
-      : type === "voice"
-        ? { voiceMinutes: count }
-        : type === "analysis"
-          ? { analysisRequests: count }
-          : { textRequests: count };
+    type === "voice"
+      ? { voiceMinutes: count }
+      : type === "analysis"
+        ? { analysisRequests: count }
+        : { textRequests: count };
 
   const doc = await AIUsage.findOneAndUpdate(
     { userId, month },
@@ -71,7 +68,6 @@ export const getUserUsage = async (userId) => {
     return {
       month,
       textRequests: 0,
-      imageGenerations: 0,
       voiceMinutes: 0,
       analysisRequests: 0,
       quotaLimits: defaultQuotas,

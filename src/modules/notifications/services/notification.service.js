@@ -506,6 +506,25 @@ export const dispatchNotificationWithOutcome = async ({
       payload,
     };
   } catch (err) {
+    if (err?.code === 11000 && dedupKey) {
+      const duplicate = await notificationRepo.findRecentDuplicate(
+        recipientId,
+        type,
+        senderId,
+        3000,
+        dedupKey,
+      ).catch(() => null);
+      if (duplicate) {
+        return {
+          ok: true,
+          status: "duplicate",
+          suppressionReason: "deduplicated",
+          error: null,
+          socketDelivered: false,
+          payload: duplicate,
+        };
+      }
+    }
     console.error("[notification.service] dispatchNotification error:", err?.message || err);
     return {
       ok: false,

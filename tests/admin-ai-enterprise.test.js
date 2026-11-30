@@ -103,12 +103,6 @@ test("Super Admin AI Control Center — Telemetry, Governance, Quotas, Provider 
     assert.ok(correctRes.body.data.corrected);
 
     await request(app)
-      .post("/api/v1/ai/image/avatar")
-      .set("Authorization", `Bearer ${charlie.accessToken}`)
-      .send({ name: "Charlie" })
-      .expect(200);
-
-    await request(app)
       .post("/api/v1/ai/security/privacy")
       .set("Authorization", `Bearer ${charlie.accessToken}`)
       .send({ text: "Check clean message" })
@@ -120,9 +114,8 @@ test("Super Admin AI Control Center — Telemetry, Governance, Quotas, Provider 
       .expect(200);
 
     const logs = logsRes.body.data.logs;
-    assert.ok(logs.length >= 3);
+    assert.ok(logs.length >= 2);
     assert.ok(logs.some((l) => l.feature === "writing.correct"));
-    assert.ok(logs.some((l) => l.feature === "image.avatar"));
     assert.ok(logs.some((l) => l.feature === "security.privacy"));
 
     // Verify user prompt / sensitive string NEVER stored in AIRequestLog
@@ -249,7 +242,7 @@ test("Super Admin AI Control Center — Telemetry, Governance, Quotas, Provider 
       .set("Authorization", `Bearer ${superAdminToken}`)
       .send({
         enforceUserQuotas: true,
-        defaultAiMonthlyQuota: { text: 500, images: 50, voiceMinutes: 60, analysis: 200 },
+        defaultAiMonthlyQuota: { text: 500, voiceMinutes: 60, analysis: 200 },
         reason: "Enable hard quota enforcement",
       })
       .expect(200);

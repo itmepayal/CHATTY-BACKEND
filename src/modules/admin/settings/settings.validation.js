@@ -87,7 +87,6 @@ const rawSettingsPatchSchema = z
     defaultAiMonthlyQuota: z
       .object({
         text: z.number().int().min(0).max(100000).optional(),
-        images: z.number().int().min(0).max(50000).optional(),
         voiceMinutes: z.number().int().min(0).max(50000).optional(),
         analysis: z.number().int().min(0).max(100000).optional(),
       })

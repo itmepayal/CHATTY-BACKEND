@@ -418,7 +418,6 @@ export const getPlatformAnalytics = async ({ query = {}, permissions = [] } = {}
             $group: {
               _id: null,
               textRequests: { $sum: "$textRequests" },
-              imageGenerations: { $sum: "$imageGenerations" },
               voiceMinutes: { $sum: "$voiceMinutes" },
               analysisRequests: { $sum: "$analysisRequests" },
             },
@@ -867,7 +866,6 @@ export const getPlatformAnalytics = async ({ query = {}, permissions = [] } = {}
       notifications: { read: notifRead, unread: notifUnread },
       aiMonthlyUsage: aiMonthlyAgg[0] || {
         textRequests: 0,
-        imageGenerations: 0,
         voiceMinutes: 0,
         analysisRequests: 0,
       },

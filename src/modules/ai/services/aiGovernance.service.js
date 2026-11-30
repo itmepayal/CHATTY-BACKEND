@@ -158,25 +158,6 @@ export const AI_FEATURE_CATALOG = Object.freeze([
     ],
   },
   {
-    key: "image_studio",
-    label: "AI Image Studio",
-    description: "SVG/DiceBear visual generation, avatars, stickers, and Cloudinary background removal",
-    provider: "local",
-    quotaCategory: "image",
-    routes: [
-      "/api/v1/ai/image/generate",
-      "/api/v1/ai/image/avatar",
-      "/api/v1/ai/image/sticker",
-      "/api/v1/ai/image/remove-background",
-    ],
-    telemetryFeatures: [
-      "image.generate",
-      "image.avatar",
-      "image.sticker",
-      "image.remove_bg",
-    ],
-  },
-  {
     key: "voice_studio",
     label: "AI Voice Studio",
     description: "Audio transcription, speech synthesis, and voice note summarization",
@@ -552,7 +533,6 @@ export const updateProviderHealthSnapshot = async ({
 
 const USAGE_FIELD_BY_CATEGORY = Object.freeze({
   text: { used: "textRequests", limit: "text" },
-  image: { used: "imageGenerations", limit: "images" },
   voice: { used: "voiceMinutes", limit: "voiceMinutes" },
   analysis: { used: "analysisRequests", limit: "analysis" },
   calling: { used: "analysisRequests", limit: "analysis" },

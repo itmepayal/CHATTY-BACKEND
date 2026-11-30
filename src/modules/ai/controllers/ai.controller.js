@@ -1,19 +1,28 @@
 import asyncHandler from "../../../middlewares/asyncHandler.middleware.js";
+import mongoose from "mongoose";
 import { StatusCodes } from "http-status-codes";
 import ApiResponse from "../../../shared/responses/api-response.js";
+import ApiError from "../../../shared/errors/api-error.js";
 import { AI_SUCCESS_MESSAGES } from "../constants/ai.constants.js";
 import * as aiAssistantService from "../services/aiAssistant.service.js";
 import * as smartReplyService from "../services/smartReply.service.js";
 import * as aiWritingService from "../services/aiWriting.service.js";
 import * as aiTranslationService from "../services/aiTranslation.service.js";
 import * as aiSummaryService from "../services/aiSummary.service.js";
-import * as aiImageService from "../services/aiImage.service.js";
 import * as aiVoiceService from "../services/aiVoice.service.js";
 import * as aiModerationService from "../services/aiModeration.service.js";
-import * as aiSearchService from "../services/aiSearch.service.js";
 import * as aiProductivityService from "../services/aiProductivity.service.js";
 import * as aiCallService from "../services/aiCall.service.js";
 import * as aiUsageService from "../services/aiUsage.service.js";
+import * as dailyBriefService from "../services/dailyBrief.service.js";
+import * as reminderService from "../services/reminder.service.js";
+import { getVapidPublicKey } from "../../notifications/services/web-push.service.js";
+import { reserveAiUsage, recordUsage, releaseAiUsageReservation, estimateTokens, getTokenUsage } from "../services/ai-token-usage.service.js";
+import { AiMemory, AiPurgeAudit } from "../models/ai-memory.model.js";
+import { AiUsageLedger } from "../models/ai-usage-ledger.model.js";
+import { AITask } from "../models/ai-task.model.js";
+import { Reminder } from "../models/reminder.model.js";
+import { z } from "zod";
 
 import { AIPreferences } from "../models/ai-preferences.model.js";
 import { AIConversation } from "../models/ai-conversation.model.js";
@@ -34,6 +43,7 @@ const executeAiAction = async (
     provider = "gemini",
     category = "text",
     usageType = null,
+    deferUsage = false,
   },
   fn,
 ) => {
@@ -48,12 +58,22 @@ const executeAiAction = async (
     requestId,
   });
 
+  const endpoint = req?.originalUrl?.split("?")[0] || req?.path || "unknown";
+  const inputTokens = estimateTokens(req?.body || {});
+  // Reserve estimated input plus a conservative output allowance before inference.
+  const reservation = await reserveAiUsage({ user: req.user, userId: uid, estimate: inputTokens + Math.min(2048, Math.max(256, Math.ceil(inputTokens * 0.75))), endpoint });
+
   const startedAt = Date.now();
-  return runWithAiContext(
+  let providerUsage = null;
+  try {
+  const result = await runWithAiContext(
     { requestId, userId: uid, feature: telemetryFeature, category },
     async () => {
-      const result = await fn(uid);
+      const result = await fn(uid, { reservation, endpoint, inputTokens });
       const ctx = getAiContext();
+      if (ctx && Number.isFinite(ctx.inputTokens) && Number.isFinite(ctx.outputTokens)) {
+        providerUsage = { inputTokens: ctx.inputTokens, outputTokens: ctx.outputTokens, model: ctx.model };
+      }
       const latencyMs = Date.now() - startedAt;
 
       if (ctx?.geminiAttempted && !ctx.geminiSucceeded) {
@@ -78,11 +98,7 @@ const executeAiAction = async (
           model:
             provider === "internal"
               ? "rule-engine"
-              : provider === "cloudinary"
-                ? "cloudinary-transform"
-                : provider === "aihorde"
-                  ? "aihorde-sd"
-                  : "procedural-local",
+              : "procedural-local",
           status: "success",
           latencyMs,
           httpStatus: 200,
@@ -95,6 +111,22 @@ const executeAiAction = async (
       return result;
     },
   );
+  const outputTokens = providerUsage?.outputTokens ?? estimateTokens(result || {});
+  const measuredInputTokens = providerUsage?.inputTokens ?? inputTokens;
+  if (!deferUsage) {
+    try { await recordUsage({ reservation, userId: uid, feature: category === "voice" ? "voice" : category === "analysis" ? "analysis" : "text", endpoint, model: providerUsage?.model || process.env.GEMINI_MODEL || "unknown", inputTokens: measuredInputTokens, outputTokens, estimated: !providerUsage, status: "success" }); }
+    catch (usageError) { console.error("AI usage ledger write failed:", usageError.message); }
+  }
+  return result;
+  } catch (error) {
+    if (deferUsage) {
+      try { await releaseAiUsageReservation({ reservation, userId: uid }); }
+      catch (usageError) { console.error("AI usage reservation release failed:", usageError.message); }
+    } else if (reservation && !reservation.local) {
+      try { await recordUsage({ reservation, userId: uid, feature: category === "voice" ? "voice" : category === "analysis" ? "analysis" : "text", endpoint, model: process.env.GEMINI_MODEL || "unknown", inputTokens, outputTokens: 0, estimated: true, status: "error" }); } catch (usageError) { console.error("AI usage ledger write failed:", usageError.message); }
+    }
+    throw error;
+  }
 };
 
 /* -------------------------------------------------------------
@@ -306,6 +338,15 @@ export const summarizeConversation = asyncHandler(async (req, res) => {
   return new ApiResponse(StatusCodes.OK, data, "Conversation summarized").send(res);
 });
 
+export const summarizeThreadDigest = asyncHandler(async (req, res) => {
+  const data = await executeAiAction(
+    req,
+    { featureKey: "summarization", telemetryFeature: "conversation.thread_digest", provider: "gemini", category: "analysis", usageType: "analysis" },
+    () => aiSummaryService.summarizeThreadDigest(req.body?.text),
+  );
+  return new ApiResponse(StatusCodes.OK, data, "Thread digest generated").send(res);
+});
+
 export const sentiment = asyncHandler(async (req, res) => {
   const result = await executeAiAction(
     req,
@@ -474,161 +515,95 @@ export const clearMemory = asyncHandler(async (req, res) => {
   return new ApiResponse(StatusCodes.OK, { cleared: true }, "AI conversation memory cleared").send(res);
 });
 
-/* -------------------------------------------------------------
- * 2. AI Image Studio
- * ------------------------------------------------------------- */
+export const getUsageLedger = asyncHandler(async (req, res) => {
+  const data = await getTokenUsage(getAuthUserId(req), req.user);
+  return new ApiResponse(StatusCodes.OK, data, "AI token usage retrieved").send(res);
+});
 
-export const generateImage = asyncHandler(async (req, res) => {
-  const isAsync = req.body?.async === true || req.query?.async === "true";
-  if (isAsync) {
-    const job = await executeAiAction(
-      req,
-      {
-        featureKey: "image_studio",
-        telemetryFeature: "image.generate",
-        provider: "aihorde",
-        category: "image",
-        usageType: "image",
-      },
-      (uid) =>
-        aiImageService.startImageGenerationJob({
-          userId: uid,
-          prompt: req.body.prompt,
-          style: req.body.style,
-          aspectRatio: req.body.aspectRatio,
-          quality: req.body.quality,
-          forceRegenerate: req.body.forceRegenerate,
-        }),
-    );
-    return new ApiResponse(StatusCodes.ACCEPTED, job, "Image generation job queued").send(res);
+export const getMemoryData = asyncHandler(async (req, res) => {
+  const userId = getAuthUserId(req);
+  let preferences = await AIPreferences.findOne({ userId }).select("memoryEnabled preferredStyle defaultLanguage customPersona optOutPersonalization").lean();
+  if (!preferences) preferences = await AIPreferences.create({ userId });
+  const [conversations, memories] = await Promise.all([
+    AIConversation.find({ userId }).select("title topic messages createdAt updatedAt").sort({ updatedAt: -1 }).lean(),
+    AiMemory.find({ userId }).select("key value source createdAt updatedAt").sort({ updatedAt: -1 }).lean(),
+  ]);
+  return new ApiResponse(StatusCodes.OK, {
+    memoryEnabled: preferences.memoryEnabled !== false,
+    counts: { conversations: conversations.length, memoryItems: memories.length, embeddings: 0 },
+    sizes: { conversationsBytes: Buffer.byteLength(JSON.stringify(conversations)), memoryBytes: Buffer.byteLength(JSON.stringify(memories)), preferencesBytes: Buffer.byteLength(JSON.stringify(preferences)), embeddingsBytes: 0 },
+    preferences: { preferredStyle: preferences.preferredStyle, defaultLanguage: preferences.defaultLanguage, customPersona: preferences.customPersona, optOutPersonalization: preferences.optOutPersonalization },
+    conversations: conversations.map(({ _id, title, topic, createdAt, updatedAt, messages }) => ({ id: _id, title, topic, createdAt, updatedAt, messageCount: messages?.length || 0 })),
+    memories,
+    usageLedgerRetained: true,
+  }, "AI memory data retrieved").send(res);
+});
+
+export const updateMemorySettings = asyncHandler(async (req, res) => {
+  const parsed = z.object({ memoryEnabled: z.boolean() }).safeParse(req.body);
+  if (!parsed.success) throw ApiError.badRequest(parsed.error.issues[0]?.message || "Invalid memory setting.");
+  const preferences = await AIPreferences.findOneAndUpdate({ userId: getAuthUserId(req) }, { $set: { memoryEnabled: parsed.data.memoryEnabled } }, { upsert: true, new: true, setDefaultsOnInsert: true }).select("memoryEnabled");
+  return new ApiResponse(StatusCodes.OK, preferences, "AI memory setting saved").send(res);
+});
+
+export const createMemoryItem = asyncHandler(async (req, res) => {
+  const parsed = z.object({ key: z.string().trim().min(1).max(100), value: z.string().trim().min(1).max(500) }).safeParse(req.body);
+  if (!parsed.success) throw ApiError.badRequest(parsed.error.issues[0]?.message || "Invalid memory item.");
+  const userId = getAuthUserId(req);
+  const preferences = await AIPreferences.findOne({ userId }).select("memoryEnabled").lean();
+  if (preferences?.memoryEnabled === false) throw new ApiError(StatusCodes.FORBIDDEN, "Turn on AI memory before saving a preference.", "AI_MEMORY_DISABLED");
+  const memory = await AiMemory.findOneAndUpdate({ userId, key: parsed.data.key }, { $set: { value: parsed.data.value, source: "user" } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+  return new ApiResponse(StatusCodes.CREATED, memory, "AI memory item saved").send(res);
+});
+
+export const deleteMemoryItem = asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw ApiError.badRequest("Invalid memory item ID.");
+  const deleted = await AiMemory.findOneAndDelete({ _id: req.params.id, userId: getAuthUserId(req) });
+  if (!deleted) throw ApiError.notFound("Memory item not found.");
+  return new ApiResponse(StatusCodes.OK, { deleted: true }, "AI memory item deleted").send(res);
+});
+
+export const exportAiData = asyncHandler(async (req, res) => {
+  const userId = getAuthUserId(req);
+  const [preferences, conversations, memories, tasks, reminders, usageLedger] = await Promise.all([
+    AIPreferences.findOne({ userId }).lean(),
+    AIConversation.find({ userId }).lean(), AiMemory.find({ userId }).lean(),
+    AITask.find({ userId }).lean(), Reminder.find({ userId }).lean(),
+    AiUsageLedger.find({ userId }).select("feature endpoint model inputTokens outputTokens totalTokens estimated status createdAt").sort({ createdAt: -1 }).lean(),
+  ]);
+  return new ApiResponse(StatusCodes.OK, { exportedAt: new Date().toISOString(), preferences, conversations, memories, tasks, reminders, usageLedger }, "AI data exported").send(res);
+});
+
+export const purgeAiMemory = asyncHandler(async (req, res) => {
+  const parsed = z.object({
+    confirmation: z.literal("DELETE"),
+    history: z.boolean().default(true), memory: z.boolean().default(true), embeddings: z.boolean().default(true),
+    tasksReminders: z.boolean().default(false),
+  }).safeParse(req.body);
+  if (!parsed.success) throw ApiError.badRequest("Type DELETE and select the data categories to purge.");
+  const uid = getAuthUserId(req);
+  const counts = { conversations: 0, memoryItems: 0, embeddings: 0, tasks: 0, reminders: 0 };
+  if (parsed.data.history) {
+    counts.conversations = (await AIConversation.deleteMany({ userId: uid })).deletedCount || 0;
   }
-
-  const abortController = new AbortController();
-  const onClose = () => abortController.abort();
-  req.on("close", onClose);
-  try {
-    const data = await executeAiAction(
-      req,
-      {
-        featureKey: "image_studio",
-        telemetryFeature: "image.generate",
-        provider: "aihorde",
-        category: "image",
-        usageType: "image",
-      },
-      (uid) =>
-        aiImageService.generateImage({
-          prompt: req.body.prompt,
-          style: req.body.style,
-          aspectRatio: req.body.aspectRatio,
-          quality: req.body.quality,
-          forceRegenerate: req.body.forceRegenerate,
-          userId: uid,
-          signal: abortController.signal,
-        }),
-    );
-    return new ApiResponse(StatusCodes.OK, data, "Image generated successfully").send(res);
-  } finally {
-    req.off("close", onClose);
+  if (parsed.data.memory) {
+    counts.memoryItems = (await AiMemory.deleteMany({ userId: uid })).deletedCount || 0;
+    await AIPreferences.updateOne({ userId: uid }, { $set: { preferredStyle: "friendly", defaultLanguage: "en", customPersona: "", optOutPersonalization: false } });
   }
-});
-
-export const getImageJobStatus = asyncHandler(async (req, res) => {
-  const uid = getAuthUserId(req);
-  const data = await aiImageService.getImageGenerationJobStatus(uid, req.params.jobId);
-  return new ApiResponse(StatusCodes.OK, data, "Image generation job status retrieved").send(res);
-});
-
-export const cancelImageJob = asyncHandler(async (req, res) => {
-  const uid = getAuthUserId(req);
-  const data = await aiImageService.cancelImageGenerationJob(uid, req.params.jobId);
-  return new ApiResponse(StatusCodes.OK, data, "Image generation job cancelled").send(res);
-});
-
-export const generateAvatar = asyncHandler(async (req, res) => {
-  const data = await executeAiAction(
-    req,
-    {
-      featureKey: "image_studio",
-      telemetryFeature: "image.avatar",
-      provider: "local",
-      category: "image",
-      usageType: "image",
-    },
-    (uid) =>
-      aiImageService.generateAvatar({
-        name: req.body.name || req.user?.fullName || "User",
-        style: req.body.style,
-        userId: uid,
-      }),
-  );
-  return new ApiResponse(StatusCodes.OK, data, "Avatar generated successfully").send(res);
-});
-
-export const generateSticker = asyncHandler(async (req, res) => {
-  const data = await executeAiAction(
-    req,
-    {
-      featureKey: "image_studio",
-      telemetryFeature: "image.sticker",
-      provider: "local",
-      category: "image",
-      usageType: "image",
-    },
-    (uid) =>
-      aiImageService.generateSticker({
-        prompt: req.body.prompt,
-        emotion: req.body.emotion,
-        userId: uid,
-      }),
-  );
-  return new ApiResponse(StatusCodes.OK, data, "Sticker generated successfully").send(res);
-});
-
-export const removeBackground = asyncHandler(async (req, res) => {
-  const data = await executeAiAction(
-    req,
-    {
-      featureKey: "image_studio",
-      telemetryFeature: "image.remove_bg",
-      provider: "cloudinary",
-      category: "image",
-      usageType: "image",
-    },
-    (uid) =>
-      aiImageService.removeBackground({
-        imageUrl: req.body.imageUrl,
-        userId: uid,
-      }),
-  );
-  return new ApiResponse(StatusCodes.OK, data, "Background removed").send(res);
-});
-
-export const getUserMedia = asyncHandler(async (req, res) => {
-  const uid = getAuthUserId(req);
-  const data = await aiImageService.getUserGeneratedMedia(uid, req.query.type);
-  return new ApiResponse(StatusCodes.OK, data, "User media retrieved").send(res);
-});
-
-export const getRecentImages = asyncHandler(async (req, res) => {
-  const uid = getAuthUserId(req);
-  const data = await aiImageService.getRecentGeneratedImages(uid, req.query.limit || 12);
-  return new ApiResponse(StatusCodes.OK, data, "Recent generated images retrieved").send(res);
-});
-
-export const deleteGeneratedImage = asyncHandler(async (req, res) => {
-  const uid = getAuthUserId(req);
-  const data = await aiImageService.deleteGeneratedImage(uid, req.params.id);
-  return new ApiResponse(StatusCodes.OK, data, "Generated image deleted").send(res);
-});
-
-export const downloadGeneratedImage = asyncHandler(async (req, res) => {
-  const uid = getAuthUserId(req);
-  const { buffer, contentType, filename } =
-    await aiImageService.downloadGeneratedImage(uid, req.params.id);
-  res.setHeader("Content-Type", contentType);
-  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-  return res.status(StatusCodes.OK).send(buffer);
+  // Search is local-only and no server embeddings/cache collection exists.
+  if (parsed.data.tasksReminders) {
+    const [tasks, reminders] = await Promise.all([AITask.deleteMany({ userId: uid }), Reminder.deleteMany({ userId: uid })]);
+    counts.tasks = tasks.deletedCount || 0;
+    counts.reminders = reminders.deletedCount || 0;
+  }
+  await AiPurgeAudit.create({ userId: uid, action: "purge", counts });
+  const remaining = {
+    conversations: await AIConversation.countDocuments({ userId: uid }),
+    memoryItems: await AiMemory.countDocuments({ userId: uid }),
+    tasks: await AITask.countDocuments({ userId: uid }),
+    reminders: await Reminder.countDocuments({ userId: uid }),
+  };
+  return new ApiResponse(StatusCodes.OK, { deleted: counts, remaining, usageLedgerRetained: true }, "Selected AI data permanently deleted").send(res);
 });
 
 /* -------------------------------------------------------------
@@ -695,24 +670,58 @@ export const extractTasks = asyncHandler(async (req, res) => {
     {
       featureKey: "productivity",
       telemetryFeature: "productivity.tasks",
-      provider: "local",
+      provider: "gemini",
       category: "analysis",
       usageType: "analysis",
     },
     (uid) =>
       aiProductivityService.extractTasks({
         text: req.body.text,
-        chatId: req.body.chatId,
+        timezone: req.body.timezone,
+        currentDateTime: req.body.currentDateTime,
         userId: uid,
       }),
   );
   return new ApiResponse(StatusCodes.OK, data, "Tasks extracted").send(res);
 });
 
+export const detectReminders = asyncHandler(async (req, res) => {
+  const data = await executeAiAction(req, { featureKey: "productivity", telemetryFeature: "productivity.reminders.detect", provider: "gemini", category: "analysis", usageType: "analysis" }, (uid) => reminderService.detectReminders({ text: req.body.text, timezone: req.body.timezone || process.env.REMINDER_DEFAULT_TIMEZONE || "Asia/Calcutta", currentDateTime: req.body.currentDateTime || new Date().toISOString(), sourceChatId: req.body.sourceChatId, userId: uid }));
+  return new ApiResponse(StatusCodes.OK, data, "Reminders detected").send(res);
+});
+
+export const getUserReminders = asyncHandler(async (req, res) => new ApiResponse(StatusCodes.OK, await reminderService.listReminders(getAuthUserId(req), req.query), "Reminders retrieved").send(res));
+export const createUserReminder = asyncHandler(async (req, res) => new ApiResponse(StatusCodes.CREATED, await reminderService.createReminder(getAuthUserId(req), req.body), "Reminder created").send(res));
+export const updateUserReminder = asyncHandler(async (req, res) => { const row = await reminderService.updateReminder(req.params.id, getAuthUserId(req), req.body); return new ApiResponse(row ? StatusCodes.OK : StatusCodes.NOT_FOUND, row, row ? "Reminder updated" : "Reminder not found").send(res); });
+export const deleteUserReminder = asyncHandler(async (req, res) => { const row = await reminderService.deleteReminder(req.params.id, getAuthUserId(req)); return new ApiResponse(row ? StatusCodes.OK : StatusCodes.NOT_FOUND, row ? { deleted: true } : null, row ? "Reminder deleted" : "Reminder not found").send(res); });
+export const snoozeUserReminder = asyncHandler(async (req, res) => { const row = await reminderService.snoozeReminder(req.params.id, getAuthUserId(req), req.body); return new ApiResponse(row ? StatusCodes.OK : StatusCodes.NOT_FOUND, row, row ? "Reminder snoozed" : "Reminder not found").send(res); });
+export const completeUserReminder = asyncHandler(async (req, res) => { const row = await reminderService.completeReminder(req.params.id, getAuthUserId(req)); return new ApiResponse(row ? StatusCodes.OK : StatusCodes.NOT_FOUND, row, row ? "Reminder completed" : "Reminder not found").send(res); });
+export const getReminderPushKey = asyncHandler(async (_req, res) => new ApiResponse(StatusCodes.OK, { publicKey: getVapidPublicKey() }, "Web push configuration retrieved").send(res));
+
 export const getUserTasks = asyncHandler(async (req, res) => {
   const uid = getAuthUserId(req);
-  const data = await aiProductivityService.getUserTasks(uid, req.query.status);
+  const data = await aiProductivityService.getUserTasks(uid);
   return new ApiResponse(StatusCodes.OK, data, "Tasks retrieved").send(res);
+});
+
+export const createUserTask = asyncHandler(async (req, res) => {
+  const uid = getAuthUserId(req);
+  const task = await aiProductivityService.createTask(uid, req.body);
+  return new ApiResponse(StatusCodes.CREATED, task, "Task created").send(res);
+});
+
+export const updateUserTask = asyncHandler(async (req, res) => {
+  const uid = getAuthUserId(req);
+  const task = await aiProductivityService.updateTask(req.params.id, uid, req.body);
+  if (!task) return new ApiResponse(StatusCodes.NOT_FOUND, null, "Task not found").send(res);
+  return new ApiResponse(StatusCodes.OK, task, "Task updated").send(res);
+});
+
+export const deleteUserTask = asyncHandler(async (req, res) => {
+  const uid = getAuthUserId(req);
+  const task = await aiProductivityService.deleteTask(req.params.id, uid);
+  if (!task) return new ApiResponse(StatusCodes.NOT_FOUND, null, "Task not found").send(res);
+  return new ApiResponse(StatusCodes.OK, task, "Task deleted").send(res);
 });
 
 export const updateTaskStatus = asyncHandler(async (req, res) => {
@@ -756,24 +765,17 @@ export const getDailyDigest = asyncHandler(async (req, res) => {
   return new ApiResponse(StatusCodes.OK, data, "Daily digest retrieved").send(res);
 });
 
-export const naturalLanguageSearch = asyncHandler(async (req, res) => {
+export const getDailyBrief = asyncHandler(async (req, res) => {
   const data = await executeAiAction(
     req,
-    {
-      featureKey: "nl_search",
-      telemetryFeature: "search.nl",
-      provider: "gemini",
-      category: "analysis",
-      usageType: "analysis",
-    },
-    (uid) =>
-      aiSearchService.naturalLanguageSearch({
-        query: req.body.query,
-        messages: req.body.messages || [],
-        userId: uid,
-      }),
+    { featureKey: "productivity", telemetryFeature: "productivity.daily_brief", provider: "gemini", category: "analysis", usageType: "analysis" },
+    (uid) => dailyBriefService.generateDailyBrief(uid),
   );
-  return new ApiResponse(StatusCodes.OK, data, "Search completed").send(res);
+  return new ApiResponse(StatusCodes.OK, data, "Daily brief generated").send(res);
+});
+
+export const naturalLanguageSearch = asyncHandler(async (req, res) => {
+  throw new ApiError(StatusCodes.GONE, "Chat search is performed locally on this device. Use the AI Studio search screen.", "LOCAL_SEARCH_ONLY");
 });
 
 /* -------------------------------------------------------------
@@ -905,7 +907,7 @@ export const noiseProfile = asyncHandler(async (req, res) => {
 
 export const getUsage = asyncHandler(async (req, res) => {
   const uid = getAuthUserId(req);
-  const data = await aiUsageService.getUserUsage(uid);
+  const data = await getTokenUsage(uid, req.user);
   return new ApiResponse(StatusCodes.OK, data, "Usage retrieved").send(res);
 });
 
@@ -924,24 +926,27 @@ const aiController = {
   detectLanguage,
   summarizeMessage,
   summarizeConversation,
-  generateImage,
-  getImageJobStatus,
-  cancelImageJob,
-  getRecentImages,
-  deleteGeneratedImage,
-  downloadGeneratedImage,
-  generateAvatar,
-  generateSticker,
-  removeBackground,
-  getUserMedia,
+  summarizeThreadDigest,
   transcribeAudio,
   synthesizeSpeech,
   summarizeVoiceNote,
   extractTasks,
+  detectReminders,
+  getUserReminders,
+  createUserReminder,
+  updateUserReminder,
+  deleteUserReminder,
+  snoozeUserReminder,
+  completeUserReminder,
+  getReminderPushKey,
   getUserTasks,
+  createUserTask,
+  updateUserTask,
+  deleteUserTask,
   updateTaskStatus,
   suggestReminders,
   getDailyDigest,
+  getDailyBrief,
   naturalLanguageSearch,
   checkSpam,
   checkPhishing,
@@ -962,6 +967,13 @@ const aiController = {
   getPreferences,
   getInsights,
   clearMemory,
+  getUsageLedger,
+  getMemoryData,
+  updateMemorySettings,
+  createMemoryItem,
+  deleteMemoryItem,
+  exportAiData,
+  purgeAiMemory,
 };
 
 export default aiController;

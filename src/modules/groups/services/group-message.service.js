@@ -928,6 +928,14 @@ export const getGroupMessagesForRequest = async ({ groupId, me, query }) => {
   return getGroupMessagesList({ group, member, me, query });
 };
 
+export const getGroupMessageCountForRequest = async ({ groupId, me }) => {
+  const { group } = await getGroupAndMember(groupId, me);
+  return groupMessageRepository.countDocuments({
+    groupId: group._id,
+    isDeleted: { $ne: true },
+  });
+};
+
 export const sendGroupMessageForRequest = async ({
   groupId,
   me,

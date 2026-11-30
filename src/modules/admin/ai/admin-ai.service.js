@@ -126,7 +126,6 @@ const buildTrendBuckets = async ({ start, end, rangeKey, extraMatch = {} }) => {
 const computeQuotaStatus = (usageDoc, defaultQuotas) => {
   const limits = {
     text: Number(usageDoc?.quotaLimits?.text ?? defaultQuotas.text ?? 500),
-    images: Number(usageDoc?.quotaLimits?.images ?? defaultQuotas.images ?? 50),
     voiceMinutes: Number(
       usageDoc?.quotaLimits?.voiceMinutes ?? defaultQuotas.voiceMinutes ?? 60,
     ),
@@ -136,7 +135,6 @@ const computeQuotaStatus = (usageDoc, defaultQuotas) => {
   };
   const used = {
     text: Number(usageDoc?.textRequests || 0),
-    images: Number(usageDoc?.imageGenerations || 0),
     voiceMinutes: Number(usageDoc?.voiceMinutes || 0),
     analysis: Number(usageDoc?.analysisRequests || 0),
   };
@@ -144,13 +142,11 @@ const computeQuotaStatus = (usageDoc, defaultQuotas) => {
   const pct = (u, l) => (l > 0 ? Math.round((u / l) * 100) : 0);
   const percentages = {
     text: pct(used.text, limits.text),
-    images: pct(used.images, limits.images),
     voiceMinutes: pct(used.voiceMinutes, limits.voiceMinutes),
     analysis: pct(used.analysis, limits.analysis),
   };
   const maxPct = Math.max(
     percentages.text,
-    percentages.images,
     percentages.voiceMinutes,
     percentages.analysis,
   );
@@ -167,7 +163,6 @@ const computeQuotaStatus = (usageDoc, defaultQuotas) => {
 
   const hasCustomQuota =
     limits.text !== Number(defaultQuotas.text ?? 500) ||
-    limits.images !== Number(defaultQuotas.images ?? 50) ||
     limits.voiceMinutes !== Number(defaultQuotas.voiceMinutes ?? 60) ||
     limits.analysis !== Number(defaultQuotas.analysis ?? 200);
 
@@ -195,9 +190,6 @@ export const getAiControlOverview = async (query = {}) => {
   const defaultQuotas = {
     text: Number(
       settings?.defaultAiMonthlyQuota?.text ?? SETTINGS_DEFAULTS.defaultAiMonthlyQuota.text,
-    ),
-    images: Number(
-      settings?.defaultAiMonthlyQuota?.images ?? SETTINGS_DEFAULTS.defaultAiMonthlyQuota.images,
     ),
     voiceMinutes: Number(
       settings?.defaultAiMonthlyQuota?.voiceMinutes ??
@@ -231,7 +223,7 @@ export const getAiControlOverview = async (query = {}) => {
   const [usageDocs, totalUsageDocs, allMonthUsageDocs] = await Promise.all([
     AIUsage.find(usageFilter)
       .populate("userId", "fullName username email avatar role status")
-      .sort({ textRequests: -1, imageGenerations: -1, updatedAt: -1 })
+      .sort({ textRequests: -1, updatedAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
       .lean(),
@@ -240,7 +232,6 @@ export const getAiControlOverview = async (query = {}) => {
   ]);
 
   let totalTextRequests = 0;
-  let totalImageGenerations = 0;
   let totalVoiceMinutes = 0;
   let totalAnalysisRequests = 0;
   let usersNearLimit = 0;
@@ -249,7 +240,6 @@ export const getAiControlOverview = async (query = {}) => {
 
   for (const row of allMonthUsageDocs) {
     totalTextRequests += Number(row.textRequests || 0);
-    totalImageGenerations += Number(row.imageGenerations || 0);
     totalVoiceMinutes += Number(row.voiceMinutes || 0);
     totalAnalysisRequests += Number(row.analysisRequests || 0);
     const qs = computeQuotaStatus(row, defaultQuotas);
@@ -458,7 +448,6 @@ export const getAiControlOverview = async (query = {}) => {
     textProvider: effectiveGemini.geminiConfigured
       ? "Google Gemini + Local Fallback"
       : "Local Linguistic Fallback (GEMINI_API_KEY missing)",
-    imageProvider: "Local Procedural SVG & DiceBear + Cloudinary BgRemoval",
     voiceProvider: "Internal Placeholder Voice Engine",
     callingCaptionProvider: effectiveGemini.geminiConfigured
       ? "Google Gemini + Dictionary Fallback"
@@ -493,7 +482,6 @@ export const getAiControlOverview = async (query = {}) => {
     metrics: {
       activeUsers: allMonthUsageDocs.length,
       totalTextRequests,
-      totalImageGenerations,
       totalVoiceMinutes,
       totalAnalysisRequests,
       tokensUsed: totalTokensVal,
@@ -1102,7 +1090,6 @@ export const getAiUserDetail = async ({ userId, month = getCurrentMonth() }) => 
     userId: user._id,
     month,
     textRequests: 0,
-    imageGenerations: 0,
     voiceMinutes: 0,
     analysisRequests: 0,
     quotaLimits: defaultQuotas,
@@ -1292,7 +1279,6 @@ export const listAiRestrictedAndQuotaUsers = async (query = {}) => {
       userId: row.userId,
       month,
       textRequests: row.textRequests || 0,
-      imageGenerations: row.imageGenerations || 0,
       voiceMinutes: row.voiceMinutes || 0,
       analysisRequests: row.analysisRequests || 0,
       quotaLimits: qs.limits,
@@ -1308,7 +1294,6 @@ export const listAiRestrictedAndQuotaUsers = async (query = {}) => {
       userId: u,
       month,
       textRequests: 0,
-      imageGenerations: 0,
       voiceMinutes: 0,
       analysisRequests: 0,
       quotaLimits: defaultQuotas,
@@ -1333,7 +1318,6 @@ export const listAiRestrictedAndQuotaUsers = async (query = {}) => {
         userId: u,
         month,
         textRequests: 0,
-        imageGenerations: 0,
         voiceMinutes: 0,
         analysisRequests: 0,
         quotaLimits: defaultQuotas,
@@ -1377,9 +1361,9 @@ export const listAiRestrictedAndQuotaUsers = async (query = {}) => {
 
   items.sort((a, b) => {
     const reqA =
-      a.textRequests + a.imageGenerations + a.voiceMinutes + a.analysisRequests;
+      a.textRequests + a.voiceMinutes + a.analysisRequests;
     const reqB =
-      b.textRequests + b.imageGenerations + b.voiceMinutes + b.analysisRequests;
+      b.textRequests + b.voiceMinutes + b.analysisRequests;
     return reqB - reqA;
   });
 

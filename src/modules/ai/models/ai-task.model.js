@@ -20,6 +20,9 @@ const aiTaskSchema = new mongoose.Schema(
       maxLength: 2000,
       default: "",
     },
+    assignee: { type: String, trim: true, default: null, maxLength: 120 },
+    dueAt: { type: Date, default: null, index: true },
+    dueTextOriginal: { type: String, trim: true, default: null, maxLength: 250 },
     priority: {
       type: String,
       enum: ["low", "medium", "high", "critical"],
@@ -30,14 +33,21 @@ const aiTaskSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["pending", "in_progress", "completed", "cancelled"],
-      default: "pending",
+      enum: ["open", "done", "pending", "in_progress", "completed", "cancelled"],
+      default: "open",
       index: true,
     },
     chatId: {
       type: String,
       default: null,
     },
+    sourceChatId: { type: String, default: null },
+    dedupeKey: { type: String, default: null },
+    reminderSentAt: { type: Date, default: null },
+    reminderOneHourSentAt: { type: Date, default: null },
+    reminderDueSentAt: { type: Date, default: null },
+    reminderOneHourClaimedAt: { type: Date, default: null },
+    reminderDueClaimedAt: { type: Date, default: null },
     sourceText: {
       type: String,
       default: "",
@@ -46,7 +56,8 @@ const aiTaskSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-aiTaskSchema.index({ userId: 1, status: 1, dueDate: 1 });
+aiTaskSchema.index({ userId: 1, status: 1, dueAt: 1 });
+aiTaskSchema.index({ userId: 1, dedupeKey: 1 }, { unique: true, partialFilterExpression: { dedupeKey: { $type: "string" } } });
 
 export const AITask =
   mongoose.models.AITask || mongoose.model("AITask", aiTaskSchema);

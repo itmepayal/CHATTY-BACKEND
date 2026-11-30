@@ -4,7 +4,6 @@ import * as aiWritingService from "../src/modules/ai/services/aiWriting.service.
 import * as smartReplyService from "../src/modules/ai/services/smartReply.service.js";
 import * as aiTranslationService from "../src/modules/ai/services/aiTranslation.service.js";
 import * as aiSummaryService from "../src/modules/ai/services/aiSummary.service.js";
-import * as aiImageService from "../src/modules/ai/services/aiImage.service.js";
 import * as aiVoiceService from "../src/modules/ai/services/aiVoice.service.js";
 import * as aiModerationService from "../src/modules/ai/services/aiModeration.service.js";
 import * as aiProductivityService from "../src/modules/ai/services/aiProductivity.service.js";
@@ -67,22 +66,7 @@ test("AI Ecosystem - Module B: Summarization", async () => {
   assert.ok(Array.isArray(conv.topics));
 });
 
-test("AI Ecosystem - Module C: AI Image Studio", async () => {
-  const img = await aiImageService.generateImage({
-    prompt: "Modern emerald chat interface icon",
-    style: "digital_art",
-  });
-  assert.ok(img.url);
-  assert.equal(img.style, "digital_art");
-
-  const avatar = await aiImageService.generateAvatar({ name: "Alex" });
-  assert.ok(avatar.url);
-
-  const sticker = await aiImageService.generateSticker({ prompt: "Celebration", emotion: "happy" });
-  assert.ok(sticker.url);
-});
-
-test("AI Ecosystem - Module D: AI Voice Studio", async () => {
+test("AI Ecosystem - Module C: AI Voice Studio", async () => {
   const trans = await aiVoiceService.transcribeAudio({
     audioUrl: "https://example.com/audio.webm",
   });
@@ -95,7 +79,7 @@ test("AI Ecosystem - Module D: AI Voice Studio", async () => {
   assert.ok(speech.audioUrl);
 });
 
-test("AI Ecosystem - Module E: AI Productivity & Tasks", async () => {
+test("AI Ecosystem - Module D: AI Productivity & Tasks", async () => {
   const tasks = await aiProductivityService.extractTasks({
     text: "Please prepare the quarterly presentation and we need to deploy to staging.",
   });
@@ -118,7 +102,7 @@ test("AI Ecosystem - Module E: AI Productivity & Tasks", async () => {
   assert.equal(search.results[0].id, 1);
 });
 
-test("AI Ecosystem - Module F: Security Guard & Secret Scanner", async () => {
+test("AI Ecosystem - Module E: Security Guard & Secret Scanner", async () => {
   const spam = await aiModerationService.checkSpam("Claim your free bitcoin and earn money fast now!");
   assert.equal(spam.isSpam, true);
 
@@ -132,7 +116,7 @@ test("AI Ecosystem - Module F: Security Guard & Secret Scanner", async () => {
   assert.equal(clean.safe, true);
 });
 
-test("AI Ecosystem - Module G: Calling AI & Minutes", async () => {
+test("AI Ecosystem - Module F: Calling AI & Minutes", async () => {
   const caption = await aiCallService.generateCallCaption({
     audioChunk: "test",
     callId: "call-123",

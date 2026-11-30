@@ -1,6 +1,27 @@
 import { generateGeminiContent } from "../providers/gemini.provider.js";
 import { geminiApiKey } from "../../../shared/constants/app.constants.js";
 
+export const summarizeThreadDigest = async (rawText) => {
+  const text = (rawText || "").trim();
+  if (text.length < 20 || text.length > 2000) {
+    const error = new Error("Thread text must be between 20 and 2000 characters.");
+    error.status = 400;
+    throw error;
+  }
+  const output = await generateGeminiContent({
+    feature: "conversation.thread_digest",
+    systemPrompt: 'Analyze only the supplied thread text. Keep its language. Return strict JSON: {"problem":string,"decisions":string[],"actionItems":{"task":string,"owner":string,"due":string|null}[]}. Do not invent speakers, owners, deadlines, or decisions. Use "Not specified" for an action owner when the text does not identify one.',
+    input: text,
+    jsonMode: true,
+  });
+  let result;
+  try { result = JSON.parse(output); } catch { throw new Error("AI provider returned invalid JSON for the thread digest."); }
+  if (typeof result.problem !== "string" || !Array.isArray(result.decisions) || !result.decisions.every((item) => typeof item === "string") || !Array.isArray(result.actionItems) || !result.actionItems.every((item) => item && typeof item.task === "string" && typeof item.owner === "string" && (item.due == null || typeof item.due === "string"))) {
+    throw new Error("AI provider returned an invalid thread digest structure.");
+  }
+  return result;
+};
+
 export const summarizeMessage = async (rawText) => {
   const text = (rawText || "").trim();
   if (!text) return { original: "", summary: "", keyPoints: [] };

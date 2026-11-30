@@ -13,7 +13,6 @@ import * as adminAiService from "./admin-ai.service.js";
 
 export const updateAiQuotaSchema = z.object({
   text: z.coerce.number().int().min(0).max(1000000).optional(),
-  images: z.coerce.number().int().min(0).max(100000).optional(),
   voiceMinutes: z.coerce.number().int().min(0).max(100000).optional(),
   analysis: z.coerce.number().int().min(0).max(1000000).optional(),
   month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
@@ -44,7 +43,6 @@ export const updateQuotaPolicySchema = z.object({
   defaultAiMonthlyQuota: z
     .object({
       text: z.coerce.number().int().min(0).max(1000000).optional(),
-      images: z.coerce.number().int().min(0).max(100000).optional(),
       voiceMinutes: z.coerce.number().int().min(0).max(100000).optional(),
       analysis: z.coerce.number().int().min(0).max(1000000).optional(),
     })
@@ -76,7 +74,6 @@ export const getAiOverview = asyncHandler(async (req, res) => {
 
   const legacySummary = {
     textRequests: overview.metrics.totalTextRequests,
-    imageGenerations: overview.metrics.totalImageGenerations,
     voiceMinutes: overview.metrics.totalVoiceMinutes,
     analysisRequests: overview.metrics.totalAnalysisRequests,
     usersCount: overview.metrics.activeUsers,
@@ -141,7 +138,6 @@ export const updateAiUserQuota = asyncHandler(async (req, res) => {
   const month = req.body.month || new Date().toISOString().slice(0, 7);
   const quotaUpdate = {};
   if (req.body.text !== undefined) quotaUpdate["quotaLimits.text"] = req.body.text;
-  if (req.body.images !== undefined) quotaUpdate["quotaLimits.images"] = req.body.images;
   if (req.body.voiceMinutes !== undefined) quotaUpdate["quotaLimits.voiceMinutes"] = req.body.voiceMinutes;
   if (req.body.analysis !== undefined) quotaUpdate["quotaLimits.analysis"] = req.body.analysis;
 

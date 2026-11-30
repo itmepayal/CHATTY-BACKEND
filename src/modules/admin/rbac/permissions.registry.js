@@ -57,6 +57,9 @@ export const PERMISSIONS = Object.freeze({
   SECURITY_READ: "security.read",
   SECURITY_EXPORT: "security.export",
   SECURITY_MANAGE: "security.manage",
+  LANDING_CONTENT_READ: "landing.content.read",
+  LANDING_CONTENT_UPDATE: "landing.content.update",
+  LANDING_CONTENT_PUBLISH: "landing.content.publish",
 });
 
 export const ALL_REGISTERED_PERMISSIONS = Object.freeze(
@@ -113,6 +116,9 @@ export const PERMISSION_CATEGORIES = Object.freeze({
     PERMISSIONS.SECURITY_READ,
     PERMISSIONS.SECURITY_EXPORT,
     PERMISSIONS.SECURITY_MANAGE,
+    PERMISSIONS.LANDING_CONTENT_READ,
+    PERMISSIONS.LANDING_CONTENT_UPDATE,
+    PERMISSIONS.LANDING_CONTENT_PUBLISH,
     PERMISSIONS.SETTINGS_READ,
     PERMISSIONS.SETTINGS_UPDATE,
   ],
@@ -179,6 +185,9 @@ const METADATA_RAW = {
   "security.read": { name: "Read Security Operations", description: "Inspect security event logs, 2FA compliance, and revoked session metrics.", module: "security", risk: "medium", accessType: "read" },
   "security.export": { name: "Export Security Events", description: "Export sanitized security event logs as CSV or JSON.", module: "security", risk: "high", accessType: "read" },
   "security.manage": { name: "Manage Security Controls", description: "Access security telemetry and security incident workflows.", module: "security", risk: "critical", accessType: "write" },
+  "landing.content.read": { name: "Read Landing Content", description: "View landing page draft and published content in the CMS.", module: "landing", risk: "low", accessType: "read" },
+  "landing.content.update": { name: "Edit Landing Content", description: "Create and edit landing page drafts.", module: "landing", risk: "medium", accessType: "write" },
+  "landing.content.publish": { name: "Publish Landing Content", description: "Publish or unpublish public landing page content; recent MFA required.", module: "landing", risk: "high", accessType: "write" },
 };
 
 export const PERMISSION_METADATA = Object.freeze(

@@ -10,7 +10,7 @@ const AI_REQUEST_CATEGORIES = [
   "admin",
 ];
 
-const AI_PROVIDERS = ["gemini", "local", "cloudinary", "internal", "aihorde"];
+const AI_PROVIDERS = ["gemini", "local", "internal"];
 
 const AI_REQUEST_STATUSES = [
   "success",

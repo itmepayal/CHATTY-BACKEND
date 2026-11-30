@@ -196,7 +196,6 @@ export const getDashboardOverview = async ({ permissions = [] } = {}) => {
             $group: {
               _id: null,
               textRequests: { $sum: "$textRequests" },
-              imageGenerations: { $sum: "$imageGenerations" },
               voiceMinutes: { $sum: "$voiceMinutes" },
               analysisRequests: { $sum: "$analysisRequests" },
               activeAiUsers: { $sum: 1 },
@@ -309,7 +308,6 @@ export const getDashboardOverview = async ({ permissions = [] } = {}) => {
     canAnalytics ? (e2eeDirectCount || 0) + (e2eeGroupCount || 0) : null;
   const aiMonth = aiMonthlyAgg[0] || {
     textRequests: 0,
-    imageGenerations: 0,
     voiceMinutes: 0,
     analysisRequests: 0,
     activeAiUsers: 0,
@@ -325,7 +323,7 @@ export const getDashboardOverview = async ({ permissions = [] } = {}) => {
   const aiTotalRequestsMonth = canAi
     ? Math.max(
         aiLogMonth.totalRequests || 0,
-        aiMonth.textRequests + aiMonth.imageGenerations + aiMonth.analysisRequests,
+        aiMonth.textRequests + aiMonth.analysisRequests,
       )
     : null;
   const aiTokensTracked = Boolean(canAi && Number(aiTokenCheck || 0) > 0);

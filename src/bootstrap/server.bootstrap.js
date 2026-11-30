@@ -15,6 +15,8 @@ import { ensureDefaultStickerPacksSeeded } from "../modules/stickers/services/st
 import { ensureDefaultGiftsSeeded } from "../modules/gifts/services/gift-catalog.service.js";
 import { startPlatformSettingsScheduler } from "../modules/admin/settings/settings-scheduler.service.js";
 import { startBroadcastScheduler } from "../modules/notifications/services/broadcast-scheduler.service.js";
+import { startTaskReminderScheduler, stopTaskReminderScheduler } from "../modules/ai/services/task-reminder-scheduler.service.js";
+import { startReminderScheduler, stopReminderScheduler } from "../modules/ai/services/reminder-scheduler.service.js";
 import { validateEmailConfigOnStartup } from "../infrastructure/email/email-service.js";
 import { startHealthSampler } from "../modules/admin/system/system-health.service.js";
 import {
@@ -52,6 +54,12 @@ export const startServer = async () => {
     startBroadcastScheduler().catch((err) =>
       console.error("[Bootstrap] Broadcast scheduler error:", err?.message || err),
     );
+    startTaskReminderScheduler().catch((err) =>
+      console.error("[Bootstrap] Task reminder scheduler error:", err?.message || err),
+    );
+    startReminderScheduler().catch((err) =>
+      console.error("[Bootstrap] Reminder scheduler error:", err?.message || err),
+    );
 
     ensureDefaultBadgesSeeded().catch((err) =>
       console.error("[Bootstrap] Badges seed error:", err?.message || err),
@@ -77,6 +85,8 @@ export const startServer = async () => {
 
     const stopWorkersOnShutdown = () => {
       stopCallLifecycleSweeper();
+      stopTaskReminderScheduler();
+      stopReminderScheduler();
     };
     process.once("SIGTERM", stopWorkersOnShutdown);
     process.once("SIGINT", stopWorkersOnShutdown);

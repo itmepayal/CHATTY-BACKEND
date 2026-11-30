@@ -59,7 +59,6 @@ const SystemSettingSchema = new mongoose.Schema(
     },
     defaultAiMonthlyQuota: {
       text: { type: Number, default: 500 },
-      images: { type: Number, default: 50 },
       voiceMinutes: { type: Number, default: 60 },
       analysis: { type: Number, default: 200 },
     },

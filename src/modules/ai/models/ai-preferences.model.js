@@ -27,6 +27,7 @@ const aiPreferencesSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    memoryEnabled: { type: Boolean, default: true },
   },
   { timestamps: true },
 );

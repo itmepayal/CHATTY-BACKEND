@@ -3,7 +3,6 @@ export * from "./smartReply.service.js";
 export * from "./aiWriting.service.js";
 export * from "./aiTranslation.service.js";
 export * from "./aiSummary.service.js";
-export * from "./aiImage.service.js";
 export * from "./aiVoice.service.js";
 export * from "./aiModeration.service.js";
 export * from "./aiSearch.service.js";

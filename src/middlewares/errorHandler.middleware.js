@@ -50,5 +50,6 @@ export const errorHandler = (err, _req, res, _next) => {
     statusCode,
     ...(errorCode ? { code: errorCode } : {}),
     message,
+    ...(errorCode === "QUOTA_EXCEEDED" && err.details && typeof err.details === "object" ? err.details : {}),
   });
 };

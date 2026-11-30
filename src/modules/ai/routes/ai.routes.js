@@ -11,7 +11,6 @@ import {
   validateRewriteBody,
   validateHinglishBody,
   validateChatbotBody,
-  validateGenerateImageBody,
 } from "../validations/ai.validation.js";
 
 const router = Router();
@@ -36,6 +35,12 @@ router.get("/personalization/preferences", aiController.getPreferences);
 router.patch("/personalization/preferences", aiController.updatePreferences);
 router.get("/personalization/insights", aiController.getInsights);
 router.delete("/personalization/memory", aiController.clearMemory);
+router.get("/memory", aiController.getMemoryData);
+router.patch("/memory/settings", aiController.updateMemorySettings);
+router.get("/memory/export", aiController.exportAiData);
+router.post("/memory/items", aiController.createMemoryItem);
+router.delete("/memory/items/:id", aiController.deleteMemoryItem);
+router.delete("/memory", aiController.purgeAiMemory);
 
 /* Enforce global aiAssistantEnabled flag on all AI inference / generation routes */
 router.use(requireAiEnabled);
@@ -52,6 +57,7 @@ router.post("/translate", aiController.translateMessage);
 router.post("/language/detect", aiController.detectLanguage);
 router.post("/summarize", aiController.summarizeMessage);
 router.post("/conversation/summarize", aiController.summarizeConversation);
+router.post("/conversation/digest", aiController.summarizeThreadDigest);
 router.post("/sentiment", aiController.sentiment);
 
 /* 1.5 Groups & Communities */
@@ -60,39 +66,30 @@ router.post("/community/assistant", aiController.communityAssistant);
 router.post("/group/announcement", aiController.groupAnnouncement);
 router.get("/group/topics", aiController.groupTopics);
 
-/* 2. Image Studio */
-router.post("/image/generate", validateGenerateImageBody, aiController.generateImage);
-router.get("/image/status/:jobId", aiController.getImageJobStatus);
-router.post("/image/cancel/:jobId", aiController.cancelImageJob);
-router.get("/image/recent", aiController.getRecentImages);
-router.get("/image/:id/download", aiController.downloadGeneratedImage);
-router.delete("/image/:id", aiController.deleteGeneratedImage);
-router.post("/image/avatar", aiController.generateAvatar);
-router.post("/image/sticker", aiController.generateSticker);
-router.post("/image/remove-bg", aiController.removeBackground);
-router.get("/media", aiController.getUserMedia);
-
-/* 3. Voice Studio */
+/* 2. Voice Studio */
 router.post("/voice/transcribe", aiController.transcribeAudio);
 router.post("/voice/speech", aiController.synthesizeSpeech);
 router.post("/voice/summarize", aiController.summarizeVoiceNote);
 
-/* 4. Productivity & Tasks */
+/* 3. Productivity & Tasks */
 router.post("/productivity/tasks/extract", aiController.extractTasks);
+router.post("/extract-tasks", aiController.extractTasks);
+router.post("/detect-reminders", aiController.detectReminders);
 router.get("/productivity/tasks", aiController.getUserTasks);
 router.patch("/productivity/tasks/:id", aiController.updateTaskStatus);
 router.post("/productivity/reminders", aiController.suggestReminders);
 router.post("/productivity/calendar", aiController.extractCalendar);
 router.get("/productivity/digest", aiController.getDailyDigest);
+router.get("/daily-brief", aiController.getDailyBrief);
 router.post("/productivity/search", aiController.naturalLanguageSearch);
 
-/* 5. Security & Moderation */
+/* 4. Security & Moderation */
 router.post("/security/spam", aiController.checkSpam);
 router.post("/security/phishing", aiController.checkPhishing);
 router.post("/security/privacy", aiController.scanPrivacyLeaks);
 router.post("/security/moderate", aiController.moderateContent);
 
-/* 6. Calling AI */
+/* 5. Calling AI */
 router.post("/calling/caption", aiController.callCaption);
 router.post("/calling/summarize", aiController.summarizeCall);
 router.post("/calling/minutes", aiController.meetingMinutes);

@@ -83,6 +83,8 @@ export const NOTIFICATION_TYPES = Object.freeze({
   SYSTEM_ANNOUNCEMENT: "system_announcement",
   SYSTEM_MAINTENANCE: "system_maintenance",
   SYSTEM_ALERT: "system_alert",
+  AI_TASK_REMINDER: "ai_task_reminder",
+  REMINDER_FIRED: "reminder_fired",
 
   // Achievements & Badges
   ACHIEVEMENT_UNLOCKED: "achievement_unlocked",
@@ -162,6 +164,8 @@ export const TYPE_CATEGORY_MAP = Object.freeze({
   [NOTIFICATION_TYPES.SYSTEM_ANNOUNCEMENT]: NOTIFICATION_CATEGORIES.SYSTEM,
   [NOTIFICATION_TYPES.SYSTEM_MAINTENANCE]: NOTIFICATION_CATEGORIES.SYSTEM,
   [NOTIFICATION_TYPES.SYSTEM_ALERT]: NOTIFICATION_CATEGORIES.SYSTEM,
+  [NOTIFICATION_TYPES.AI_TASK_REMINDER]: NOTIFICATION_CATEGORIES.SYSTEM,
+  [NOTIFICATION_TYPES.REMINDER_FIRED]: NOTIFICATION_CATEGORIES.SYSTEM,
 
   [NOTIFICATION_TYPES.ACHIEVEMENT_UNLOCKED]: NOTIFICATION_CATEGORIES.ACHIEVEMENT,
   [NOTIFICATION_TYPES.BADGE_AWARDED]: NOTIFICATION_CATEGORIES.ACHIEVEMENT,
@@ -263,6 +267,10 @@ NotificationSchema.index({ recipientId: 1, isRead: 1, createdAt: -1 });
 NotificationSchema.index({ recipientId: 1, category: 1, createdAt: -1 });
 NotificationSchema.index({ broadcastId: 1, isRead: 1 });
 NotificationSchema.index({ dedupKey: 1 }, { sparse: true });
+NotificationSchema.index(
+  { recipientId: 1, type: 1, dedupKey: 1 },
+  { unique: true, partialFilterExpression: { type: NOTIFICATION_TYPES.REMINDER_FIRED, dedupKey: { $type: "string" } } },
+);
 NotificationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0, sparse: true });
 
 const Notification =

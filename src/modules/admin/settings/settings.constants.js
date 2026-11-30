@@ -22,7 +22,6 @@ export const SETTINGS_DEFAULTS = Object.freeze({
   maxGroupSize: 256,
   defaultAiMonthlyQuota: Object.freeze({
     text: 500,
-    images: 50,
     voiceMinutes: 60,
     analysis: 200,
   }),
