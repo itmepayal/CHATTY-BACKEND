@@ -7,6 +7,44 @@ import {
   refreshTokenSecret,
   AUTH_MESSAGES,
 } from "../constants/auth.constants.js";
+import { isAdminAccount } from "../../admin/rbac/permission.service.js";
+import { getPlatformSettings } from "../../admin/settings/settings.service.js";
+
+const assertAdminRefreshMfaPolicy = async (user, session = null) => {
+  if (!isAdminAccount(user)) return;
+
+  const settings = await getPlatformSettings({
+    fresh: true,
+    failClosedSecurity: true,
+  });
+  const mfaRequired =
+    settings?.requireAdmin2FA !== false ||
+    process.env.ADMIN_REQUIRE_2FA === "true";
+
+  if (!mfaRequired) return;
+
+  if (!user.twoFactorEnabled) {
+    const err = new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Mandatory two-factor authentication must be enrolled before refreshing administrative sessions.",
+    );
+    err.errorCode = "ADMIN_2FA_ENROLLMENT_REQUIRED";
+    throw err;
+  }
+
+  if (!session || !session.mfaVerifiedAt) {
+    if (session && !session.revoked) {
+      session.revoked = true;
+      await session.save().catch(() => {});
+    }
+    const err = new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Administrative session requires 2FA verification. Please sign in again.",
+    );
+    err.errorCode = "ADMIN_2FA_SESSION_REQUIRED";
+    throw err;
+  }
+};
 
 export const extractRefreshToken = (req) =>
   req.cookies?.refreshToken ||
@@ -47,7 +85,9 @@ export const rotateTokens = async (token) => {
       );
     }
 
-    const user = await userRepository.findById(decoded.id).select("+tokenVersion");
+    const user = await userRepository
+      .findById(decoded.id)
+      .select("+tokenVersion adminAuthorizationVersion role adminRoles adminRole twoFactorEnabled");
     if (!user) {
       throw new ApiError(
         StatusCodes.UNAUTHORIZED,
@@ -55,11 +95,14 @@ export const rotateTokens = async (token) => {
       );
     }
 
-    if (user.status === "suspended") {
-      throw new ApiError(
-        StatusCodes.FORBIDDEN,
-        AUTH_MESSAGES.ACCOUNT_SUSPENDED,
-      );
+    if (user.status && user.status !== "active") {
+      const msg =
+        user.status === "banned"
+          ? AUTH_MESSAGES.ACCOUNT_BANNED
+          : user.status === "deactivated"
+            ? AUTH_MESSAGES.ACCOUNT_DEACTIVATED
+            : AUTH_MESSAGES.ACCOUNT_SUSPENDED;
+      throw new ApiError(StatusCodes.FORBIDDEN, msg);
     }
 
     if (
@@ -72,6 +115,21 @@ export const rotateTokens = async (token) => {
         AUTH_MESSAGES.SESSION_INVALIDATED,
       );
     }
+
+    if (
+      session.adminAuthorizationVersion !== null &&
+      session.adminAuthorizationVersion !== undefined &&
+      session.adminAuthorizationVersion < (user.adminAuthorizationVersion ?? 0)
+    ) {
+      session.revoked = true;
+      await session.save();
+      throw new ApiError(
+        StatusCodes.UNAUTHORIZED,
+        "Administrative authorization changed. Please sign in again.",
+      );
+    }
+
+    await assertAdminRefreshMfaPolicy(user, session);
 
     session.lastActivity = new Date();
     await session.save();
@@ -90,14 +148,24 @@ export const rotateTokens = async (token) => {
     };
   }
 
-  const user = await userRepository.findById(decoded.id).select("+tokenVersion");
+  const user = await userRepository
+    .findById(decoded.id)
+    .select("+tokenVersion role adminRoles adminRole twoFactorEnabled");
   if (!user) {
     throw new ApiError(StatusCodes.UNAUTHORIZED, AUTH_MESSAGES.USER_NOT_FOUND);
   }
 
-  if (user.status === "suspended") {
-    throw new ApiError(StatusCodes.FORBIDDEN, AUTH_MESSAGES.ACCOUNT_SUSPENDED);
+  if (user.status && user.status !== "active") {
+    const msg =
+      user.status === "banned"
+        ? AUTH_MESSAGES.ACCOUNT_BANNED
+        : user.status === "deactivated"
+          ? AUTH_MESSAGES.ACCOUNT_DEACTIVATED
+          : AUTH_MESSAGES.ACCOUNT_SUSPENDED;
+    throw new ApiError(StatusCodes.FORBIDDEN, msg);
   }
+
+  await assertAdminRefreshMfaPolicy(user, null);
 
   const tokenVer = user.tokenVersion ?? 0;
   const newAccessToken = user.generateAccessToken(null, tokenVer);

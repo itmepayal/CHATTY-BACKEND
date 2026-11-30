@@ -89,7 +89,7 @@ export const markRead = async (recipientId, notificationId) => {
       _id: toObjectId(notificationId),
       recipientId: toObjectId(recipientId),
     },
-    { $set: { isRead: true, readAt: new Date() } },
+    { $set: { isRead: true, readAt: new Date(), deliveryStatus: "read" } },
     { new: true },
   ).lean();
 };
@@ -100,7 +100,13 @@ export const markUnread = async (recipientId, notificationId) => {
       _id: toObjectId(notificationId),
       recipientId: toObjectId(recipientId),
     },
-    { $set: { isRead: false, readAt: null } },
+    {
+      $set: {
+        isRead: false,
+        readAt: null,
+        deliveryStatus: "delivered",
+      },
+    },
     { new: true },
   ).lean();
 };
@@ -114,7 +120,7 @@ export const markAllRead = async (recipientId, category = null) => {
     filter.category = category;
   }
   return Notification.updateMany(filter, {
-    $set: { isRead: true, readAt: new Date() },
+    $set: { isRead: true, readAt: new Date(), deliveryStatus: "read" },
   });
 };
 

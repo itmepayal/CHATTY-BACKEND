@@ -149,6 +149,7 @@ StorySchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 StorySchema.index({ userId: 1, expiresAt: 1, createdAt: -1 });
 StorySchema.index({ "views.userId": 1 });
+StorySchema.index({ expiresAt: 1, createdAt: -1 });
 
 StorySchema.methods.isActive = function () {
   return this.expiresAt && this.expiresAt.getTime() > Date.now();
@@ -161,6 +162,6 @@ StorySchema.statics.findActive = function (conditions = {}) {
   });
 };
 
-const Story = mongoose.model("Story", StorySchema);
+const Story = mongoose.models.Story || mongoose.model("Story", StorySchema);
 
 export default Story;

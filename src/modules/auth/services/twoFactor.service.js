@@ -10,7 +10,17 @@ import {
   generateRecoveryCodes,
   consumeRecoveryCode,
   verifyChallengeToken,
+  verifyAdminMfaEnrollmentToken,
 } from "../helpers/totp.js";
+import User from "../../users/models/users.model.js";
+import {
+  getNormalizedUserAdminRoles,
+  isAdminAccount,
+  resolveEffectivePermissions,
+  validateUserRoleInvariants,
+} from "../../admin/rbac/permission.service.js";
+import { recordAuditLog } from "../../admin/audit/services/admin-audit.service.js";
+import { recordSecurityEvent } from "../../admin/security/services/security-event.service.js";
 import {
   checkRateLimit,
   recordFail,
@@ -84,6 +94,7 @@ export const enable2FA = async ({ userId, code }) => {
   user.twoFactorSecret = user.twoFactorPendingSecret;
   user.twoFactorPendingSecret = undefined;
   user.twoFactorEnabled = true;
+  user.twoFactorEnrolledAt = new Date();
   user.recoveryCodes = hashes;
   await user.save({ validateBeforeSave: false });
 
@@ -111,6 +122,7 @@ export const verifyLogin2FA = async ({
   useRecoveryCode,
   userAgent,
   ip,
+  req = null,
 }) => {
   validate2FAVerifyLoginInput({ challengeToken, code });
 
@@ -135,11 +147,44 @@ export const verifyLogin2FA = async ({
     );
   }
 
-  if (user.status === "suspended") {
-    throw new ApiError(StatusCodes.FORBIDDEN, AUTH_MESSAGES.ACCOUNT_SUSPENDED);
+  if (user.status && user.status !== "active") {
+    const msg =
+      user.status === "banned"
+        ? AUTH_MESSAGES.ACCOUNT_BANNED
+        : user.status === "deactivated"
+          ? AUTH_MESSAGES.ACCOUNT_DEACTIVATED
+          : AUTH_MESSAGES.ACCOUNT_SUSPENDED;
+    throw new ApiError(StatusCodes.FORBIDDEN, msg);
   }
 
-  checkRateLimit(user._id);
+  if (isAdminAccount(user)) {
+    const roleCheck = validateUserRoleInvariants(user);
+    if (!roleCheck.valid) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        roleCheck.reason || "Invalid administrative role configuration.",
+      );
+    }
+  }
+
+  try {
+    checkRateLimit(user._id);
+  } catch (rateErr) {
+    if (isAdminAccount(user)) {
+      await recordSecurityEvent({
+        req,
+        actor: user,
+        type: "admin_2fa_lockout",
+        severity: "high",
+        userId: user._id,
+        email: user.email,
+        ip,
+        userAgent,
+        details: { reason: "too_many_2fa_attempts" },
+      }).catch(() => {});
+    }
+    throw rateErr;
+  }
 
   if (useRecoveryCode) {
     const idx = await consumeRecoveryCode(
@@ -166,15 +211,196 @@ export const verifyLogin2FA = async ({
 
   clearFail(user._id);
 
+  const now = new Date();
+  await user
+    .updateOne({
+      $set: {
+        lastLoginAt: now,
+        failedLoginCount: 0,
+        ...(isAdminAccount(user) ? { lastAdminLoginAt: now } : {}),
+      },
+    })
+    .catch(() => {});
+
   const { accessToken, refreshToken } = await createLoginSession(user, {
     userAgent,
     ip,
+    mfaVerifiedAt: now,
+    adminAuthorizationVersion: user.adminAuthorizationVersion ?? 0,
   });
+
+  if (isAdminAccount(user)) {
+    const adminRoles = getNormalizedUserAdminRoles(user);
+    const permissionCount = resolveEffectivePermissions(user).length;
+    if (useRecoveryCode) {
+      await recordSecurityEvent({
+        req,
+        actor: user,
+        type: "admin_2fa_recovery_used",
+        severity: "medium",
+        userId: user._id,
+        email: user.email,
+        ip,
+        userAgent,
+        details: {
+          adminRoles,
+          permissionCount,
+          authenticationMethod: "recovery_code",
+        },
+      }).catch(() => {});
+    }
+    await recordSecurityEvent({
+      req,
+      actor: user,
+      type: "admin_login_success",
+      severity: "info",
+      userId: user._id,
+      email: user.email,
+      ip,
+      userAgent,
+      details: {
+        adminRoles,
+        permissionCount,
+        authenticationMethod: useRecoveryCode ? "recovery_code" : "totp",
+      },
+    }).catch(() => {});
+    await recordAuditLog({
+      req,
+      actor: user,
+      action: "admin.login_2fa",
+      targetType: "auth",
+      targetId: String(user._id),
+      metadata: { adminRoles, twoFactor: true },
+    }).catch(() => {});
+  }
 
   return {
     user,
     accessToken,
     refreshToken,
+  };
+};
+
+export const completeAdminMfaEnrollment = async ({
+  enrollmentToken,
+  code,
+  userAgent,
+  ip,
+  req = null,
+}) => {
+  validate2FAVerifyLoginInput({ challengeToken: enrollmentToken, code });
+
+  let decoded;
+  try {
+    decoded = verifyAdminMfaEnrollmentToken(enrollmentToken);
+  } catch {
+    throw new ApiError(
+      StatusCodes.UNAUTHORIZED,
+      "MFA enrollment session expired or invalid. Please log in again.",
+    );
+  }
+
+  const user = await User.findById(decoded.id).select(
+    "+twoFactorPendingSecret +twoFactorSecret +recoveryCodes",
+  );
+  if (!user || !isAdminAccount(user) || user.status !== "active") {
+    throw new ApiError(StatusCodes.FORBIDDEN, "Administrative access denied.");
+  }
+
+  const roleCheck = validateUserRoleInvariants(user);
+  if (!roleCheck.valid) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      roleCheck.reason || "Invalid administrative role configuration.",
+    );
+  }
+
+  if (!user.twoFactorPendingSecret) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "No pending MFA enrollment found. Please initiate login again.",
+    );
+  }
+
+  try {
+    checkRateLimit(user._id);
+  } catch (rateErr) {
+    if (isAdminAccount(user)) {
+      await recordSecurityEvent({
+        req,
+        actor: user,
+        type: "admin_2fa_lockout",
+        severity: "high",
+        userId: user._id,
+        email: user.email,
+        ip,
+        userAgent,
+        details: { reason: "too_many_2fa_attempts" },
+      }).catch(() => {});
+    }
+    throw rateErr;
+  }
+  const valid = verifyTotpToken(String(code).trim(), user.twoFactorPendingSecret);
+  if (!valid) {
+    recordFail(user._id);
+    throw new ApiError(
+      StatusCodes.UNAUTHORIZED,
+      "Invalid authenticator code. Check your clock and try again.",
+    );
+  }
+  clearFail(user._id);
+
+  const { codes, hashes } = await generateRecoveryCodes();
+  const now = new Date();
+  user.twoFactorSecret = user.twoFactorPendingSecret;
+  user.twoFactorPendingSecret = undefined;
+  user.twoFactorEnabled = true;
+  user.twoFactorEnrolledAt = now;
+  user.recoveryCodes = hashes;
+  user.lastLoginAt = now;
+  user.lastAdminLoginAt = now;
+  user.failedLoginCount = 0;
+  await user.save({ validateBeforeSave: false });
+
+  const { accessToken, refreshToken } = await createLoginSession(user, {
+    userAgent,
+    ip,
+    mfaVerifiedAt: now,
+    adminAuthorizationVersion: user.adminAuthorizationVersion ?? 0,
+  });
+
+  const adminRoles = getNormalizedUserAdminRoles(user);
+  const permissionCount = resolveEffectivePermissions(user).length;
+  await recordSecurityEvent({
+    req,
+    actor: user,
+    type: "admin_login_success",
+    severity: "info",
+    userId: user._id,
+    email: user.email,
+    ip,
+    userAgent,
+    details: {
+      adminRoles,
+      permissionCount,
+      authenticationMethod: "totp_enrollment",
+    },
+  }).catch(() => {});
+
+  await recordAuditLog({
+    req,
+    actor: user,
+    action: "admin.mfa_enrolled",
+    targetType: "auth",
+    targetId: String(user._id),
+    newState: { twoFactorEnabled: true },
+  }).catch(() => {});
+
+  return {
+    user,
+    accessToken,
+    refreshToken,
+    recoveryCodes: codes,
   };
 };
 
@@ -185,6 +411,13 @@ export const disable2FA = async ({ userId, code }) => {
   );
 
   const user = await userRepository.findById(userId).select("+twoFactorSecret");
+
+  if (isAdminAccount(user)) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Administrators cannot disable mandatory two-factor authentication.",
+    );
+  }
 
   if (!user.twoFactorEnabled) {
     throw new ApiError(StatusCodes.CONFLICT, AUTH_MESSAGES.TWO_FA_NOT_ENABLED);

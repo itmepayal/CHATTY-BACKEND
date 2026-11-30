@@ -7,7 +7,12 @@
   "scripts": {
     "start": "node ./src/index.js",
     "dev": "nodemon ./src/index.js",
-    "test": "node --test --test-concurrency=1"
+    "test": "node --test --test-concurrency=1",
+    "admin:rbac:migrate": "node ./scripts/migrate-admin-rbac.js",
+    "admin:rbac:verify": "node ./scripts/migrate-admin-rbac.js --verify",
+    "gifts:isnew:dry-run": "node ./scripts/migrate-gift-is-new.js",
+    "gifts:isnew:migrate": "node ./scripts/migrate-gift-is-new.js --execute",
+    "gifts:isnew:verify": "node ./scripts/migrate-gift-is-new.js --verify"
   },
   "keywords": [],
   "author": "",
@@ -15,6 +20,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.1.0",
     "@google/genai": "^2.30.0",
+    "@huggingface/inference": "^4.13.33",
     "bcryptjs": "^3.0.3",
     "cheerio": "^1.2.0",
     "cloudinary": "^2.6.1",

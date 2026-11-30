@@ -1,8 +1,9 @@
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../shared/errors/api-error.js";
 import { trackActivity } from "../../badges/services/achievement-engine.service.js";
-import { isValidObjectId } from "../../../shared/utils/object-id.util.js";
+import { isValidObjectId, toObjectId } from "../../../shared/utils/object-id.util.js";
 import * as groupRepository from "../repositories/group.repository.js";
+import { getPlatformSettings } from "../../admin/settings/settings.service.js";
 import * as groupKeyRepository from "../repositories/group-key.repository.js";
 import * as groupArchiveRepository from "../repositories/group-archive.repository.js";
 import * as userRepository from "../../users/repositories/user.repository.js";
@@ -70,10 +71,13 @@ export const createGroupWithMembers = async ({
       (id) => id !== meId,
     );
 
-    if (1 + dedupedMemberIds.length > MAX_GROUP_MEMBERS) {
+    const platformSettings = await getPlatformSettings({ fresh: true });
+    const effectiveMaxMembers = Number(platformSettings?.maxGroupSize) || MAX_GROUP_MEMBERS;
+
+    if (1 + dedupedMemberIds.length > effectiveMaxMembers) {
       throw new ApiError(
         StatusCodes.BAD_REQUEST,
-        GROUP_ERROR_MESSAGES.EXCEEDED_MEMBER_LIMIT,
+        `Group member limit (${effectiveMaxMembers}) exceeded.`,
       );
     }
 
@@ -143,6 +147,8 @@ export const createGroupWithMembers = async ({
 };
 
 export const addMembersToGroup = async ({ group, me, rawMemberIds }) => {
+  const { assertGroupGovernanceAllows } = await import("./group.service.js");
+  assertGroupGovernanceAllows(group, "add_member", me);
   const meId = String(me);
   const existing = new Set(group.members.map((m) => sid(m.userId)));
   const newIds = parseIds(rawMemberIds).filter(
@@ -155,10 +161,14 @@ export const addMembersToGroup = async ({ group, me, rawMemberIds }) => {
       GROUP_ERROR_MESSAGES.NO_NEW_MEMBERS,
     );
   }
-  if (group.members.length + newIds.length > MAX_GROUP_MEMBERS) {
+
+  const platformSettings = await getPlatformSettings({ fresh: true });
+  const effectiveMaxMembers = Number(platformSettings?.maxGroupSize) || MAX_GROUP_MEMBERS;
+
+  if (group.members.length + newIds.length > effectiveMaxMembers) {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
-      GROUP_ERROR_MESSAGES.EXCEEDED_MEMBER_LIMIT,
+      `Group member limit (${effectiveMaxMembers}) exceeded.`,
     );
   }
 
@@ -166,10 +176,39 @@ export const addMembersToGroup = async ({ group, me, rawMemberIds }) => {
   await assertCanAddToGroup(meId, newIds);
 
   const joinedAt = new Date();
-  group.members.push(
-    ...newIds.map((userId) => ({ userId, role: "member", joinedAt })),
+  const memberEntries = newIds.map((userId) => ({
+    userId: toObjectId(userId),
+    role: "member",
+    joinedAt,
+  }));
+  const newObjectIds = newIds.map((id) => toObjectId(id));
+
+  // Atomic conditional capacity enforcement prevents concurrent additions from exceeding cap
+  const updatedGroup = await groupRepository.findOneAndUpdate(
+    {
+      _id: group._id,
+      "members.userId": { $nin: newObjectIds },
+      $expr: {
+        $lte: [
+          { $add: [{ $size: "$members" }, memberEntries.length] },
+          effectiveMaxMembers,
+        ],
+      },
+    },
+    {
+      $push: {
+        members: { $each: memberEntries },
+      },
+    },
+    { new: true },
   );
-  await group.save();
+
+  if (!updatedGroup) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `Group member limit (${effectiveMaxMembers}) exceeded or members already added.`,
+    );
+  }
 
   newIds.forEach((id) => joinGroupRoom(id, group._id));
 
@@ -260,6 +299,8 @@ export const removeMemberFromGroup = async ({ group, me, targetId }) => {
 };
 
 export const changeMemberRole = async ({ group, me, targetId, role }) => {
+  const { assertGroupGovernanceAllows } = await import("./group.service.js");
+  assertGroupGovernanceAllows(group, "change_role", me);
   const meId = String(me);
   const tId = String(targetId);
 

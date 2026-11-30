@@ -6,6 +6,7 @@
 import { io } from "../../../infrastructure/socket/socket.js";
 import * as notificationRepo from "../repositories/notification.repository.js";
 import { TYPE_CATEGORY_MAP } from "../models/notification.model.js";
+import { NotificationDeliveryLog } from "../models/notification-delivery-log.model.js";
 import User from "../../users/models/users.model.js";
 import { assertValidObjectId } from "../../../shared/utils/object-id.util.js";
 import ApiError from "../../../shared/errors/api-error.js";
@@ -100,6 +101,7 @@ const isTypePermitted = (type, preferences = {}) => {
       return preferences.systemAnnouncements !== false;
     case "system_maintenance":
       return preferences.systemMaintenance !== false;
+    case "system_alert":
     case "system_security_alert":
       return preferences.systemAlerts !== false;
     default:
@@ -209,7 +211,11 @@ export const applyPreviewPrivacy = (
   type = "",
   senderName = "Someone",
 ) => {
-  if (category === "security" || type === "system_security_alert") {
+  if (
+    category === "security" ||
+    type === "system_alert" ||
+    type === "system_security_alert"
+  ) {
     return { title, body };
   }
 
@@ -238,9 +244,9 @@ export const applyPreviewPrivacy = (
 };
 
 /**
- * Dispatches a notification across DB, Socket.IO, and Push.
+ * Dispatches a notification across DB & Socket.IO and returns granular delivery outcome.
  */
-export const dispatchNotification = async ({
+export const dispatchNotificationWithOutcome = async ({
   recipientId,
   senderId = null,
   category,
@@ -251,75 +257,145 @@ export const dispatchNotification = async ({
   dedupKey = null,
   priority = "normal",
   expiresAt = null,
+  broadcastId = null,
+  allowSelf = false,
+  bypassQuietHoursOnCritical = true,
 }) => {
-  if (!recipientId || !type || !title) return null;
+  if (!recipientId || !type || !title) {
+    return {
+      ok: false,
+      status: "failed",
+      suppressionReason: null,
+      error: "Missing recipientId, type, or title.",
+      socketDelivered: false,
+      payload: null,
+    };
+  }
 
-  // Never notify oneself
-  if (senderId && String(recipientId) === String(senderId)) {
-    return null;
+  // Avoid notifying oneself unless explicitly requested (e.g. direct admin broadcast targeting)
+  if (!allowSelf && senderId && String(recipientId) === String(senderId)) {
+    return {
+      ok: false,
+      status: "suppressed",
+      suppressionReason: "self_sender",
+      error: null,
+      socketDelivered: false,
+      payload: null,
+    };
   }
 
   try {
     const resolvedCategory =
       category || TYPE_CATEGORY_MAP[type] || "system";
 
-    // 1. Check user preferences & DND
+    // 1. Check user preferences, DND & active status
     const user = await User.findById(recipientId)
-      .select("notificationPreferences notificationSettings mutedChats")
+      .select("status notificationPreferences notificationSettings mutedChats")
       .lean();
 
-    if (user) {
-      const prefs = user.notificationPreferences || {};
-      const isCritical =
-        priority === "critical" ||
-        resolvedCategory === "security" ||
-        type === "system_security_alert";
+    if (!user) {
+      return {
+        ok: false,
+        status: "failed",
+        suppressionReason: null,
+        error: "Recipient account not found.",
+        permanentFailure: true,
+        socketDelivered: false,
+        payload: null,
+      };
+    }
 
-      // Non-critical notifications must respect DND, quiet hours, and master switch
-      if (!isCritical) {
-        if (
-          prefs.masterEnabled === false ||
-          user.notificationSettings?.masterEnabled === false
-        ) {
-          return null; // Suppressed by Master Notification Switch
-        }
+    const prefs = user.notificationPreferences || {};
+    const isCritical =
+      (priority === "critical" && bypassQuietHoursOnCritical) ||
+      resolvedCategory === "security" ||
+      type === "system_alert" ||
+      type === "system_security_alert";
 
-        if (isUserInDND(prefs)) {
-          return null; // Suppressed by DND
-        }
+    // Non-critical notifications respect DND, quiet hours, and master switch
+    if (!isCritical) {
+      if (
+        prefs.masterEnabled === false ||
+        user.notificationSettings?.masterEnabled === false
+      ) {
+        return {
+          ok: false,
+          status: "suppressed",
+          suppressionReason: "master_disabled",
+          error: null,
+          socketDelivered: false,
+          payload: null,
+        };
+      }
 
-        if (isUserInQuietHours(prefs)) {
-          return null; // Suppressed by Quiet Hours
-        }
+      if (isUserInDND(prefs)) {
+        return {
+          ok: false,
+          status: "suppressed",
+          suppressionReason: "dnd",
+          error: null,
+          socketDelivered: false,
+          payload: null,
+        };
+      }
 
-        if (!isTypePermitted(type, prefs)) {
-          return null; // Suppressed by user category preference
-        }
+      if (isUserInQuietHours(prefs)) {
+        return {
+          ok: false,
+          status: "suppressed",
+          suppressionReason: "quiet_hours",
+          error: null,
+          socketDelivered: false,
+          payload: null,
+        };
+      }
 
-        // Check muted personal conversations
-        const mutedChats = [
-          ...(user.mutedChats || []).map(String),
-          ...(prefs.mutedConversations || []).map(String),
-        ];
-        if (
-          senderId &&
-          mutedChats.includes(String(senderId)) &&
-          type !== "message_mention"
-        ) {
-          return null; // Muted chat
-        }
+      if (!isTypePermitted(type, prefs)) {
+        return {
+          ok: false,
+          status: "suppressed",
+          suppressionReason: "category_disabled",
+          error: null,
+          socketDelivered: false,
+          payload: null,
+        };
+      }
 
-        // Check muted groups
-        const mutedGroups = (prefs.mutedGroups || []).map(String);
-        if (
-          data.groupId &&
-          mutedGroups.includes(String(data.groupId)) &&
-          type !== "group_mention" &&
-          type !== "group_mention_all" &&
-          type !== "group_mention_everyone"
-        ) {
-          return null; // Muted group
-        }
+      const mutedChats = [
+        ...(user.mutedChats || []).map(String),
+        ...(prefs.mutedConversations || []).map(String),
+      ];
+      if (
+        senderId &&
+        mutedChats.includes(String(senderId)) &&
+        type !== "message_mention"
+      ) {
+        return {
+          ok: false,
+          status: "suppressed",
+          suppressionReason: "muted_conversation",
+          error: null,
+          socketDelivered: false,
+          payload: null,
+        };
+      }
+
+      const mutedGroups = (prefs.mutedGroups || []).map(String);
+      if (
+        data.groupId &&
+        mutedGroups.includes(String(data.groupId)) &&
+        type !== "group_mention" &&
+        type !== "group_mention_all" &&
+        type !== "group_mention_everyone"
+      ) {
+        return {
+          ok: false,
+          status: "suppressed",
+          suppressionReason: "muted_group",
+          error: null,
+          socketDelivered: false,
+          payload: null,
+        };
       }
     }
 
@@ -332,8 +408,19 @@ export const dispatchNotification = async ({
       dedupKey,
     );
     if (isDuplicate) {
-      return isDuplicate;
+      return {
+        ok: true,
+        status: "duplicate",
+        suppressionReason: "deduplicated",
+        error: null,
+        socketDelivered: false,
+        payload: isDuplicate,
+      };
     }
+
+    const roomSize =
+      io?.sockets?.adapter?.rooms?.get(String(recipientId))?.size || 0;
+    const socketDelivered = roomSize > 0;
 
     // 3. Persist notification
     const doc = await notificationRepo.create({
@@ -344,6 +431,10 @@ export const dispatchNotification = async ({
       title,
       body,
       data,
+      priority,
+      broadcastId: broadcastId || undefined,
+      deliveryStatus: socketDelivered ? "delivered" : "sent",
+      deliveredAt: socketDelivered ? new Date() : null,
       dedupKey: dedupKey || undefined,
       expiresAt: expiresAt || undefined,
     });
@@ -376,10 +467,12 @@ export const dispatchNotification = async ({
       _id: populated._id,
       category: populated.category,
       type: populated.type,
+      priority: populated.priority || priority,
       title: finalTitle,
       body: finalBody,
       data: populated.data,
       isRead: populated.isRead,
+      deliveryStatus: populated.deliveryStatus,
       createdAt: populated.createdAt,
       sender: populated.senderId
         ? {
@@ -403,11 +496,54 @@ export const dispatchNotification = async ({
       categoryCounts,
     });
 
-    return payload;
+    return {
+      ok: true,
+      status: socketDelivered ? "delivered" : "sent",
+      suppressionReason: null,
+      error: null,
+      socketDelivered,
+      notificationId: String(populated._id),
+      payload,
+    };
   } catch (err) {
+    if (err?.code === 11000 && dedupKey) {
+      const duplicate = await notificationRepo.findRecentDuplicate(
+        recipientId,
+        type,
+        senderId,
+        3000,
+        dedupKey,
+      ).catch(() => null);
+      if (duplicate) {
+        return {
+          ok: true,
+          status: "duplicate",
+          suppressionReason: "deduplicated",
+          error: null,
+          socketDelivered: false,
+          payload: duplicate,
+        };
+      }
+    }
     console.error("[notification.service] dispatchNotification error:", err?.message || err);
-    return null;
+    return {
+      ok: false,
+      status: "failed",
+      suppressionReason: null,
+      error: err?.message || "Notification dispatch failed.",
+      permanentFailure: err?.name === "ValidationError" || err?.name === "CastError",
+      socketDelivered: false,
+      payload: null,
+    };
   }
+};
+
+/**
+ * Backward-compatible dispatcher preserving existing signature & return contract.
+ */
+export const dispatchNotification = async (params) => {
+  const result = await dispatchNotificationWithOutcome(params);
+  return result.payload || null;
 };
 
 /**
@@ -519,6 +655,11 @@ export const markAsRead = async (userId, notificationId) => {
   if (!updated) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Notification not found.");
   }
+
+  await NotificationDeliveryLog.updateMany(
+    { notificationId: updated._id, status: { $in: ["sent", "delivered"] } },
+    { $set: { status: "read" } },
+  ).catch(() => {});
 
   const [unreadCount, categoryCounts] = await Promise.all([
     notificationRepo.countUnread(userId),

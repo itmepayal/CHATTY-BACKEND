@@ -1,5 +1,5 @@
 class ApiError extends Error {
-  constructor(statusCode, message) {
+  constructor(statusCode, message, errorCode = undefined) {
     super(message || "Something went wrong");
 
     if (!statusCode || typeof statusCode !== "number") {
@@ -8,6 +8,9 @@ class ApiError extends Error {
 
     this.statusCode = statusCode;
     this.message = message || "Something went wrong";
+    if (errorCode) {
+      this.errorCode = errorCode;
+    }
     this.isOperational = true;
 
     Error.captureStackTrace(this, this.constructor);

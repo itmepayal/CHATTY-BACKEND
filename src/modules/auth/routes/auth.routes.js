@@ -14,6 +14,7 @@ import {
   registerRateLimiter,
   refreshRateLimiter,
 } from "../../../middlewares/rateLimit/index.js";
+import { requireRegistrationEnabled } from "../../../middlewares/feature-flags.middleware.js";
 
 const router = express.Router();
 
@@ -21,6 +22,7 @@ router.route("/login").post(loginRateLimiter, authController.loginUser);
 router
   .route("/register")
   .post(
+    requireRegistrationEnabled,
     registerRateLimiter,
     upload.single("avatar"),
     autoCleanupMulterOnFailure,
@@ -61,6 +63,9 @@ router
 router
   .route("/2fa/verify-login")
   .post(twoFaLimiter, twoFactorController.verifyLogin2FA);
+router
+  .route("/2fa/enroll-admin-mfa")
+  .post(twoFaLimiter, twoFactorController.enrollAdminMfa);
 router
   .route("/2fa/disable")
   .post(authMiddleware, twoFaLimiter, twoFactorController.disable2FA);

@@ -18,7 +18,9 @@ export const ALLOWED_ORIGINS = Object.freeze(
     new Set(
       [
         "http://localhost:5173",
+        "http://127.0.0.1:5173",
         "http://localhost:3000",
+        "http://127.0.0.1:3000",
         "http://localhost:19006",
         "https://chatty-app-sigma.vercel.app",
         "https://chatty-backend-2l2t.onrender.com",

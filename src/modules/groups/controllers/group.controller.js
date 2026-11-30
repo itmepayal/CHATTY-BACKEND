@@ -227,7 +227,28 @@ export const getGroupMessages = asyncHandler(async (req, res) => {
   ).send(res);
 });
 
+export const getGroupMessageCount = asyncHandler(async (req, res) => {
+  const count = await groupMessageService.getGroupMessageCountForRequest({
+    groupId: req.params.id,
+    me: req.user._id,
+  });
+
+  return new ApiResponse(
+    StatusCodes.OK,
+    { count },
+    "Group message count fetched",
+  ).send(res);
+});
+
 export const sendGroupMessage = asyncHandler(async (req, res) => {
+  if (process.env.DEBUG_GROUP_MESSAGE_SENDS === "1") {
+    console.info("[group-message-send] REST request", {
+      groupId: req.params.id,
+      senderId: String(req.user._id),
+      clientId: req.body?.clientId || null,
+      requestId: req.id || req.headers["x-request-id"] || null,
+    });
+  }
   const result = await groupMessageService.sendGroupMessageForRequest({
     groupId: req.params.id,
     me: req.user._id,
@@ -427,6 +448,7 @@ const groupController = {
   getPendingKeyMembers,
   setGroupKeys,
   getGroupMessages,
+  getGroupMessageCount,
   getPinnedGroupMessages,
   sendGroupMessage,
   editGroupMessage,

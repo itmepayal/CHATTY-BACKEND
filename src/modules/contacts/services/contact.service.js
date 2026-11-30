@@ -26,6 +26,8 @@ import { filterUsersForViewer } from "../../privacy/services/privacy-visibility.
 import * as notificationService from "../../notifications/services/notification.service.js";
 import { NOTIFICATION_TYPES } from "../../notifications/models/notification.model.js";
 import * as userRepository from "../../users/repositories/user.repository.js";
+import Contact from "../models/contact.model.js";
+import { trackActivity } from "../../badges/services/achievement-engine.service.js";
 
 export const addContact = async (ownerId, contactId, nickname) => {
   assertValidObjectId(ownerId, CONTACT_ERROR_MESSAGES.OWNER_REQUIRED);
@@ -70,6 +72,10 @@ export const addContact = async (ownerId, contactId, nickname) => {
     contactId: String(contactId),
     nickname: cleanNickname,
   });
+
+  Contact.countDocuments({ ownerId })
+    .then((total) => trackActivity(ownerId, "contacts_count", 1, { absoluteValue: total }))
+    .catch(() => {});
 
   return {
     contactId: String(contactId),
@@ -745,6 +751,16 @@ export const acceptContactRequest = async (recipientId, requestId) => {
     requestId: String(resolvedReqId),
     acceptedBy: String(recipientId),
   });
+
+  Promise.all([
+    Contact.countDocuments({ ownerId: recipientId }),
+    Contact.countDocuments({ ownerId: senderId }),
+  ])
+    .then(([rCount, sCount]) => {
+      trackActivity(recipientId, "contacts_count", 1, { absoluteValue: rCount });
+      trackActivity(senderId, "contacts_count", 1, { absoluteValue: sCount });
+    })
+    .catch(() => {});
 
   try {
     const recipient = await contactRepo.findUserById(recipientId, "fullName");

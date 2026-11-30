@@ -46,7 +46,7 @@ export async function seedGifts(options = {}) {
             isPopular: item.isPopular,
             isTrending: item.isTrending,
             isLimitedEdition: item.isLimitedEdition,
-            isNew: item.isNew,
+            isNewArrival: Boolean(item.isNewArrival ?? item.isNew),
             isActive: item.isActive !== false,
             displayOrder: item.displayOrder,
             rarity: item.rarity,

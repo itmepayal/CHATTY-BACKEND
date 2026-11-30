@@ -17,7 +17,10 @@ import {
 import { formatDistanceToNow } from "../../../shared/utils/time-utils.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
 
-export const createLoginSession = async (user, { userAgent, ip } = {}) => {
+export const createLoginSession = async (
+  user,
+  { userAgent, ip, mfaVerifiedAt = null, adminAuthorizationVersion = null } = {},
+) => {
   const deviceInfo = parseDevice(userAgent);
   const rawIp = ip;
 
@@ -26,6 +29,10 @@ export const createLoginSession = async (user, { userAgent, ip } = {}) => {
     device: deviceInfo,
     ip: sanitizeIp(rawIp),
     location: "Location unavailable",
+    ...(mfaVerifiedAt ? { mfaVerifiedAt } : {}),
+    ...(adminAuthorizationVersion !== null && adminAuthorizationVersion !== undefined
+      ? { adminAuthorizationVersion }
+      : {}),
   });
 
   const { accessToken, refreshToken } = await userRepository.generateUserTokens(

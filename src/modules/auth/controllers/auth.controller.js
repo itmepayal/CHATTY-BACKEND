@@ -1,6 +1,7 @@
 import asyncHandler from "../../../middlewares/asyncHandler.middleware.js";
 import { StatusCodes } from "http-status-codes";
 import ApiResponse from "../../../shared/responses/api-response.js";
+import ApiError from "../../../shared/errors/api-error.js";
 import { getIp } from "../../../shared/utils/device-info.js";
 import { buildAuthUserPayload } from "../helpers/auth-payload.helper.js";
 import {
@@ -11,12 +12,38 @@ import * as authService from "../services/auth.service.js";
 import * as passwordService from "../services/password.service.js";
 import * as tokenService from "../services/token.service.js";
 
+const FORBIDDEN_REGISTER_FIELDS = [
+  "role",
+  "adminRole",
+  "adminRoles",
+  "adminPermissions",
+  "adminPermissionDenials",
+  "adminAuthorizationVersion",
+  "adminActivatedAt",
+  "adminActivatedBy",
+  "adminDeactivatedAt",
+  "adminDeactivatedBy",
+  "twoFactorEnabled",
+  "status",
+];
+
 const sessionContext = (req) => ({
   userAgent: req.headers["user-agent"],
   ip: getIp(req),
 });
 
 export const registerUser = asyncHandler(async (req, res) => {
+  const rawBody = req.body && typeof req.body === "object" ? req.body : {};
+  const tamperedField = FORBIDDEN_REGISTER_FIELDS.find((f) =>
+    Object.prototype.hasOwnProperty.call(rawBody, f),
+  );
+  if (tamperedField) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      `Privileged field "${tamperedField}" is prohibited during public registration.`,
+    );
+  }
+
   const { user, accessToken, refreshToken } = await authService.register({
     fullName: req.body.fullName,
     email: req.body.email,
@@ -42,12 +69,29 @@ export const loginUser = asyncHandler(async (req, res) => {
     ...sessionContext(req),
   });
 
+  if (result.mfaEnrollmentRequired) {
+    return new ApiResponse(
+      StatusCodes.OK,
+      {
+        mfaEnrollmentRequired: true,
+        enrollmentToken: result.enrollmentToken,
+        qrCodeDataUrl: result.qrCodeDataUrl,
+        secret: result.secret,
+        accountType: "admin",
+        nextStep: "ENROLL_MFA",
+      },
+      "Mandatory administrator MFA enrollment is required before access is granted.",
+    ).send(res);
+  }
+
   if (result.twoFactorRequired) {
     return new ApiResponse(
       StatusCodes.OK,
       {
         twoFactorRequired: true,
         challengeToken: result.challengeToken,
+        accountType: result.accountType || "user",
+        nextStep: "VERIFY_MFA",
       },
       "Two-factor verification required.",
     ).send(res);
@@ -60,7 +104,10 @@ export const loginUser = asyncHandler(async (req, res) => {
     buildAuthUserPayload(
       result.user,
       { accessToken: result.accessToken, refreshToken: result.refreshToken },
-      { twoFactorEnabled: false, loginAlerts: result.user.loginAlerts },
+      {
+        twoFactorEnabled: Boolean(result.user.twoFactorEnabled),
+        loginAlerts: result.user.loginAlerts,
+      },
     ),
     "User login successfully",
   ).send(res);

@@ -95,6 +95,22 @@ export function verifyChallengeToken(token) {
   return decoded;
 }
 
+export function signAdminMfaEnrollmentToken(user) {
+  return jwt.sign(
+    { id: String(user._id), purpose: "admin_mfa_enrollment" },
+    `${getChallengeSecret()}:admin-mfa-enroll`,
+    { expiresIn: "10m" },
+  );
+}
+
+export function verifyAdminMfaEnrollmentToken(token) {
+  const decoded = jwt.verify(token, `${getChallengeSecret()}:admin-mfa-enroll`);
+  if (decoded.purpose !== "admin_mfa_enrollment") {
+    throw new Error("Invalid admin MFA enrollment token");
+  }
+  return decoded;
+}
+
 export function hashRecoveryCode(rawCode) {
   const normalized = String(rawCode || "")
     .toUpperCase()

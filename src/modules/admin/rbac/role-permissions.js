@@ -1,0 +1,81 @@
+import { ADMIN_ROLES, ROLE_METADATA } from "./roles.registry.js";
+import {
+  ALL_REGISTERED_PERMISSIONS,
+  PERMISSION_METADATA,
+  PERMISSIONS,
+} from "./permissions.registry.js";
+
+export const ROLE_PERMISSIONS_MATRIX = Object.freeze({
+  super_admin: [...ALL_REGISTERED_PERMISSIONS],
+  admin: [],
+  user_admin: [
+    PERMISSIONS.DASHBOARD_READ,
+    PERMISSIONS.USERS_READ,
+    PERMISSIONS.USERS_UPDATE,
+    PERMISSIONS.USERS_SUSPEND,
+    PERMISSIONS.USERS_BAN,
+    PERMISSIONS.USERS_DEACTIVATE,
+    PERMISSIONS.SESSIONS_READ,
+    PERMISSIONS.SESSIONS_REVOKE,
+  ],
+  moderator: [
+    PERMISSIONS.DASHBOARD_READ,
+    PERMISSIONS.REPORTS_READ,
+    PERMISSIONS.REPORTS_ASSIGN,
+    PERMISSIONS.REPORTS_RESOLVE,
+    PERMISSIONS.GROUPS_READ,
+    PERMISSIONS.GROUPS_MODERATE,
+    PERMISSIONS.STORIES_READ,
+    PERMISSIONS.STORIES_DELETE,
+  ],
+  support_admin: [
+    PERMISSIONS.DASHBOARD_READ,
+    PERMISSIONS.USERS_READ,
+    PERMISSIONS.SESSIONS_READ,
+    PERMISSIONS.REPORTS_READ,
+  ],
+  ai_ops_admin: [
+    PERMISSIONS.DASHBOARD_READ,
+    PERMISSIONS.AI_ANALYTICS_READ,
+    PERMISSIONS.AI_QUOTAS_READ,
+    PERMISSIONS.AI_QUOTAS_UPDATE,
+    PERMISSIONS.AI_FEATURES_MANAGE,
+  ],
+  security_admin: [
+    PERMISSIONS.DASHBOARD_READ,
+    PERMISSIONS.SESSIONS_READ,
+    PERMISSIONS.SESSIONS_REVOKE,
+    PERMISSIONS.AUDIT_READ,
+    PERMISSIONS.SYSTEM_HEALTH_READ,
+    PERMISSIONS.SECURITY_READ,
+    PERMISSIONS.SECURITY_EXPORT,
+    PERMISSIONS.SECURITY_MANAGE,
+  ],
+  analytics_viewer: [
+    PERMISSIONS.DASHBOARD_READ,
+    PERMISSIONS.ANALYTICS_READ,
+    PERMISSIONS.CALLS_READ,
+    PERMISSIONS.AI_ANALYTICS_READ,
+  ],
+});
+
+export const getMachineReadableRbacMatrix = () => {
+  const permissionDefinitions = ALL_REGISTERED_PERMISSIONS.map((permId) => ({
+    ...PERMISSION_METADATA[permId],
+    allowedRoles: ADMIN_ROLES.filter((role) =>
+      ROLE_PERMISSIONS_MATRIX[role].includes(permId),
+    ),
+  }));
+
+  return {
+    roles: ADMIN_ROLES.map((role) => ({
+      role,
+      label: ROLE_METADATA[role].label,
+      exclusive: ROLE_METADATA[role].exclusive,
+      description: ROLE_METADATA[role].description,
+      permissions: ROLE_PERMISSIONS_MATRIX[role],
+    })),
+    registeredPermissions: ALL_REGISTERED_PERMISSIONS,
+    permissionDefinitions,
+  };
+};

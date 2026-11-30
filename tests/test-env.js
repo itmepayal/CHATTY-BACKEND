@@ -168,6 +168,13 @@ export async function setupTestEnvironment() {
 // Cleanup and shutdown
 export async function teardownTestEnvironment() {
   try {
+    const { stopPlatformSettingsScheduler } = await import(
+      "../src/modules/admin/settings/settings-scheduler.service.js"
+    );
+    stopPlatformSettingsScheduler();
+  } catch {}
+
+  try {
     if (ioInstance) {
       ioInstance.close();
     }

@@ -7,8 +7,15 @@ import {
   uploadFileToCloudinary,
   deleteFileToCloudinary,
 } from "../../../config/cloudinary.config.js";
-import { signChallengeToken } from "../helpers/totp.js";
+import {
+  signChallengeToken,
+  signAdminMfaEnrollmentToken,
+} from "../helpers/totp.js";
 import { createLoginSession } from "./session.service.js";
+import { setup2FA } from "./twoFactor.service.js";
+import { isAdminAccount, validateUserRoleInvariants } from "../../admin/rbac/permission.service.js";
+import { emitAdminEvent } from "../../admin/socket/admin.socket.js";
+import { getPlatformSettings } from "../../admin/settings/settings.service.js";
 import {
   accessToken as accessTokenSecret,
   refreshTokenSecret,
@@ -36,6 +43,19 @@ export const register = async ({
   userAgent,
   ip,
 }) => {
+  const platformSettings = await getPlatformSettings({
+    fresh: true,
+    failClosedSecurity: true,
+  });
+  if (!platformSettings || platformSettings.registrationEnabled !== true) {
+    const err = new ApiError(
+      StatusCodes.FORBIDDEN,
+      "New user registration is currently disabled.",
+    );
+    err.errorCode = "REGISTRATION_DISABLED";
+    throw err;
+  }
+
   const normalisedEmail = normalizeEmail(email);
   const normalisedUsername = normalizeUsername(username);
 
@@ -71,6 +91,11 @@ export const register = async ({
       username: normalisedUsername,
       email: normalisedEmail,
       password,
+      role: "user",
+      adminRoles: [],
+      adminRole: null,
+      adminPermissions: [],
+      adminPermissionDenials: [],
       avatar: {
         public_id: avatar.public_id,
         url: avatar.secure_url,
@@ -78,6 +103,11 @@ export const register = async ({
     });
 
     sessionResult = await createLoginSession(user, { userAgent, ip });
+    emitAdminEvent("admin:users", "admin:user:registered", {
+      userId: String(user._id),
+      username: user.username,
+      fullName: user.fullName,
+    });
   } catch (err) {
     if (avatar?.public_id) {
       await deleteFileToCloudinary(avatar.public_id, "image").catch(() => {});
@@ -120,8 +150,69 @@ export const login = async ({ email, password, userAgent, ip }) => {
     throw new ApiError(StatusCodes.UNAUTHORIZED, INVALID_CREDENTIALS);
   }
 
-  if (user.status === "suspended") {
-    throw new ApiError(StatusCodes.FORBIDDEN, AUTH_MESSAGES.ACCOUNT_SUSPENDED);
+  if (user.status && user.status !== "active") {
+    const msg =
+      user.status === "banned"
+        ? AUTH_MESSAGES.ACCOUNT_BANNED
+        : user.status === "deactivated"
+          ? AUTH_MESSAGES.ACCOUNT_DEACTIVATED
+          : AUTH_MESSAGES.ACCOUNT_SUSPENDED;
+    throw new ApiError(StatusCodes.FORBIDDEN, msg);
+  }
+
+  if (isAdminAccount(user)) {
+    const roleCheck = validateUserRoleInvariants(user);
+    if (!roleCheck.valid) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        roleCheck.reason || "Invalid administrative role configuration.",
+      );
+    }
+
+    const settings = await getPlatformSettings({
+      fresh: true,
+      failClosedSecurity: true,
+    });
+    const mfaRequired =
+      settings?.requireAdmin2FA !== false ||
+      process.env.ADMIN_REQUIRE_2FA === "true";
+
+    if (!user.twoFactorEnabled && mfaRequired) {
+      const mfaSetup = await setup2FA(user._id);
+      const enrollmentToken = signAdminMfaEnrollmentToken(user);
+      return {
+        mfaEnrollmentRequired: true,
+        enrollmentToken,
+        qrCodeDataUrl: mfaSetup.qrCodeUrl,
+        secret: String(mfaSetup.manualKey || "").replace(/\s+/g, ""),
+        accountType: "admin",
+      };
+    }
+
+    if (user.twoFactorEnabled) {
+      const challengeToken = signChallengeToken(user);
+      return {
+        twoFactorRequired: true,
+        challengeToken,
+        accountType: "admin",
+      };
+    }
+
+    const { accessToken, refreshToken } = await createLoginSession(user, {
+      userAgent,
+      ip,
+      adminAuthorizationVersion: user.adminAuthorizationVersion ?? 0,
+    });
+    await user
+      .updateOne({ $set: { lastLoginAt: new Date(), lastAdminLoginAt: new Date() } })
+      .catch(() => {});
+    return {
+      twoFactorRequired: false,
+      user,
+      accessToken,
+      refreshToken,
+      accountType: "admin",
+    };
   }
 
   if (user.twoFactorEnabled) {
@@ -129,6 +220,7 @@ export const login = async ({ email, password, userAgent, ip }) => {
     return {
       twoFactorRequired: true,
       challengeToken,
+      accountType: "user",
     };
   }
 
@@ -136,6 +228,8 @@ export const login = async ({ email, password, userAgent, ip }) => {
     userAgent,
     ip,
   });
+
+  await user.updateOne({ $set: { lastLoginAt: new Date() } }).catch(() => {});
 
   return {
     twoFactorRequired: false,
@@ -202,8 +296,14 @@ export const getAuthenticatedUser = (user) => {
     );
   }
 
-  if (user.status === "suspended") {
-    throw new ApiError(StatusCodes.FORBIDDEN, AUTH_MESSAGES.ACCOUNT_SUSPENDED);
+  if (user.status && user.status !== "active") {
+    const msg =
+      user.status === "banned"
+        ? AUTH_MESSAGES.ACCOUNT_BANNED
+        : user.status === "deactivated"
+          ? AUTH_MESSAGES.ACCOUNT_DEACTIVATED
+          : AUTH_MESSAGES.ACCOUNT_SUSPENDED;
+    throw new ApiError(StatusCodes.FORBIDDEN, msg);
   }
 
   return user;

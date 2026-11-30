@@ -15,7 +15,7 @@ import { REPORT_REASONS } from "../../constants/messages.constants.js";
 export const reportUser = async (
   reporterId,
   reportedUserId,
-  { reason, details, messageId } = {},
+  { reason, details, description, messageId } = {},
 ) => {
   assertValidId(reportedUserId, "user ID");
 
@@ -28,7 +28,10 @@ export const reportUser = async (
       "Please choose a valid reason.",
     );
   }
-  if (details && String(details).trim().length > 500) {
+  const normalizedDetails =
+    details !== undefined ? String(details).trim() : description !== undefined ? String(description).trim() : "";
+
+  if (normalizedDetails.length > 500) {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       "Details cannot exceed 500 characters.",
@@ -66,15 +69,23 @@ export const reportUser = async (
     );
   }
 
-  await reportRepository.create({
+  const created = await reportRepository.create({
     reporterId,
     reportedUserId,
     messageId: messageId || undefined,
     reason,
-    details: details ? String(details).trim() : undefined,
+    details: normalizedDetails || undefined,
   });
 
-  return { message: "Report submitted. Thank you." };
+  return {
+    report: {
+      id: String(created._id),
+      reason: created.reason,
+      status: created.status,
+      createdAt: created.createdAt,
+    },
+    message: "Report submitted. Thank you.",
+  };
 };
 
 const messageReportService = {

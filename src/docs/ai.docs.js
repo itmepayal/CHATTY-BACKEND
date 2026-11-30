@@ -249,5 +249,6 @@
  *         $ref: '#/components/responses/AiBadGateway'
  *       503:
  *         $ref: '#/components/responses/AiUnavailable'
+ *
  */
 export {};

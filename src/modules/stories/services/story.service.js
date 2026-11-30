@@ -1,13 +1,16 @@
+import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import { StatusCodes } from "http-status-codes";
 import Story from "../models/story.model.js";
+import StoryMetricEvent from "../models/story-metric-event.model.js";
 import User from "../../users/models/users.model.js";
 import Contact from "../../contacts/models/contact.model.js";
 import { canUserViewStory } from "./story-privacy.service.js";
 import messageSendService from "../../messaging/services/sending/message-send.service.js";
 import { uploadFileToCloudinary, deleteFileToCloudinary } from "../../../config/cloudinary.config.js";
 import { io } from "../../../infrastructure/socket/socket.js";
+import { emitAdminEvent } from "../../admin/socket/admin.socket.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { trackActivity } from "../../badges/services/achievement-engine.service.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
@@ -15,6 +18,46 @@ import {
   NOTIFICATION_TYPES,
   NOTIFICATION_CATEGORIES,
 } from "../../notifications/models/notification.model.js";
+
+const hashViewerId = (viewerId) =>
+  crypto.createHash("sha256").update(String(viewerId)).digest("hex");
+
+const getDeduplicatedViews = (views = [], ownerId = null) => {
+  const ownerIdStr = ownerId ? String(ownerId) : null;
+  const byViewer = new Map();
+  for (const entry of views || []) {
+    if (!entry) continue;
+    const rawUser = entry.userId?._id || entry.userId;
+    if (!rawUser) continue;
+    const viewerStr = String(rawUser);
+    if (ownerIdStr && viewerStr === ownerIdStr) continue;
+    const prev = byViewer.get(viewerStr);
+    if (!prev) {
+      byViewer.set(viewerStr, entry);
+      continue;
+    }
+    const prevTime = new Date(prev.viewedAt || 0).getTime();
+    const curTime = new Date(entry.viewedAt || 0).getTime();
+    byViewer.set(viewerStr, {
+      ...prev,
+      ...entry,
+      reaction: entry.reaction || prev.reaction || null,
+      reactedAt: entry.reactedAt || prev.reactedAt || null,
+      viewedAt: curTime >= prevTime ? entry.viewedAt : prev.viewedAt,
+    });
+  }
+  return Array.from(byViewer.values());
+};
+
+const recordStoryMetric = async (payload) => {
+  try {
+    await StoryMetricEvent.create(payload);
+  } catch (err) {
+    if (err?.code !== 11000) {
+      console.error("[story] metric event failed:", err?.message || err);
+    }
+  }
+};
 
 const sanitizeUser = (user) => {
   if (!user) return null;
@@ -157,6 +200,20 @@ export const createStory = async ({
   // Track gamification activity asynchronously
   trackActivity(userId, "stories_published", 1);
 
+  // Record aggregate non-PII story creation metric and notify admin channel
+  recordStoryMetric({
+    eventType: "story_created",
+    storyId: story._id,
+    ownerId: userId,
+    mediaType: finalMediaType,
+    dedupKey: `created:${story._id}`,
+  });
+  emitAdminEvent("admin:stories", "admin:story:created", {
+    storyId: String(story._id),
+    ownerId: String(userId),
+    mediaType: finalMediaType,
+  });
+
   const populatedStory = await Story.findById(story._id).populate(
     "userId",
     "fullName username avatar profilePic"
@@ -268,14 +325,17 @@ export const getStoryFeed = async (viewerId) => {
 
   for (const story of authorizedStories) {
     const ownerId = String(story.userId?._id || story.userId);
-    const hasViewed = (story.views || []).some(
-      (v) => String(v.userId) === String(viewerId)
-    );
+    const isOwner = ownerId === String(viewerId);
+    const dedupedViews = getDeduplicatedViews(story.views, ownerId);
+    const hasViewed = isOwner
+      ? true
+      : dedupedViews.some((v) => String(v.userId?._id || v.userId) === String(viewerId));
+    const { views: _omittedViews, ...safeStory } = story;
 
     if (!userMap.has(ownerId)) {
       userMap.set(ownerId, {
         user: sanitizeUser(story.userId),
-        isSelf: ownerId === String(viewerId),
+        isSelf: isOwner,
         stories: [],
         hasUnseen: false,
         latestStoryAt: story.createdAt,
@@ -284,12 +344,14 @@ export const getStoryFeed = async (viewerId) => {
 
     const group = userMap.get(ownerId);
     group.stories.push({
-      ...story,
+      ...safeStory,
       userId: sanitizeUser(story.userId),
       hasViewed,
+      viewCount: isOwner ? dedupedViews.length : undefined,
+      uniqueViewers: isOwner ? dedupedViews.length : undefined,
     });
 
-    if (!hasViewed && ownerId !== String(viewerId)) {
+    if (!hasViewed && !isOwner) {
       group.hasUnseen = true;
     }
 
@@ -332,13 +394,19 @@ export const getUserStories = async (targetUserId, viewerId) => {
   for (const story of stories) {
     const canView = await canUserViewStory(story, viewerId);
     if (canView) {
-      const hasViewed = (story.views || []).some(
-        (v) => String(v.userId) === String(viewerId)
-      );
+      const ownerId = String(story.userId?._id || story.userId);
+      const isOwner = ownerId === String(viewerId);
+      const dedupedViews = getDeduplicatedViews(story.views, ownerId);
+      const hasViewed = isOwner
+        ? true
+        : dedupedViews.some((v) => String(v.userId?._id || v.userId) === String(viewerId));
+      const { views: _omittedViews, ...safeStory } = story;
       authorized.push({
-        ...story,
+        ...safeStory,
         userId: sanitizeUser(story.userId),
         hasViewed,
+        viewCount: isOwner ? dedupedViews.length : undefined,
+        uniqueViewers: isOwner ? dedupedViews.length : undefined,
       });
     }
   }
@@ -347,14 +415,14 @@ export const getUserStories = async (targetUserId, viewerId) => {
 };
 
 /**
- * Record a story view uniquely.
+ * Record a story view uniquely with atomic race-condition protection.
  */
 export const recordStoryView = async (storyId, viewerId) => {
   const now = new Date();
   const story = await Story.findOne({
     _id: storyId,
     expiresAt: { $gt: now },
-  });
+  }).lean();
 
   if (!story) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Story not found or expired.");
@@ -367,40 +435,99 @@ export const recordStoryView = async (storyId, viewerId) => {
 
   const ownerIdStr = String(story.userId);
   const viewerIdStr = String(viewerId);
+  const existingDeduped = getDeduplicatedViews(story.views, ownerIdStr);
 
-  // If already viewed, return without duplicating
-  const existingView = story.views.find(
-    (v) => String(v.userId) === viewerIdStr
-  );
-
-  if (existingView) {
-    return { success: true, alreadyViewed: true, viewCount: story.views.length };
+  // Story owner viewing their own story never increments viewer count or enters views list
+  if (ownerIdStr === viewerIdStr) {
+    return {
+      success: true,
+      alreadyViewed: true,
+      isOwner: true,
+      viewCount: existingDeduped.length,
+      uniqueViewers: existingDeduped.length,
+    };
   }
 
-  // Atomically push view
-  const updatedStory = await Story.findByIdAndUpdate(
-    storyId,
+  const alreadyViewed = existingDeduped.some(
+    (v) => String(v.userId?._id || v.userId) === viewerIdStr
+  );
+  if (alreadyViewed) {
+    return {
+      success: true,
+      alreadyViewed: true,
+      viewCount: existingDeduped.length,
+      uniqueViewers: existingDeduped.length,
+    };
+  }
+
+  const viewedAt = new Date();
+
+  // Atomic conditional push so concurrent requests never create duplicate viewer entries
+  const updatedStory = await Story.findOneAndUpdate(
     {
-      $push: { views: { userId: viewerId, viewedAt: new Date() } },
+      _id: storyId,
+      expiresAt: { $gt: now },
+      "views.userId": { $ne: viewerId },
+    },
+    {
+      $push: { views: { userId: viewerId, viewedAt } },
       $inc: { viewCount: 1 },
     },
     { new: true }
-  ).populate("views.userId", "fullName username avatar profilePic");
+  ).lean();
 
-  // Real-time socket notification to story owner
+  if (!updatedStory) {
+    const latestStory = await Story.findById(storyId).select("views viewCount").lean();
+    const latestCount = getDeduplicatedViews(latestStory?.views, ownerIdStr).length;
+    return {
+      success: true,
+      alreadyViewed: true,
+      viewCount: latestCount,
+      uniqueViewers: latestCount,
+    };
+  }
+
+  const uniqueCount = getDeduplicatedViews(updatedStory.views, ownerIdStr).length;
+  if (updatedStory.viewCount !== uniqueCount) {
+    await Story.updateOne({ _id: storyId }, { $set: { viewCount: uniqueCount } });
+  }
+
+  // Record aggregate non-PII view metric for historical Super Admin analytics
+  recordStoryMetric({
+    eventType: "story_view",
+    storyId: story._id,
+    ownerId: story.userId,
+    mediaType: story.mediaType,
+    viewerHash: hashViewerId(viewerIdStr),
+    dedupKey: `view:${story._id}:${viewerIdStr}`,
+  });
+
+  // Real-time socket notification to story owner + privacy-safe admin telemetry
   try {
     const viewerUser = await User.findById(viewerId).select("fullName username avatar profilePic");
     io.to(ownerIdStr).emit("story:viewed", {
       storyId: String(storyId),
       viewer: sanitizeUser(viewerUser),
-      viewedAt: new Date(),
-      viewCount: updatedStory.viewCount,
+      viewedAt,
+      viewCount: uniqueCount,
+      uniqueViewers: uniqueCount,
+    });
+    emitAdminEvent("admin:stories", "admin:story:viewed", {
+      storyId: String(storyId),
+      ownerId: ownerIdStr,
+      mediaType: story.mediaType,
+      viewCount: uniqueCount,
     });
   } catch (err) {
     console.error("[story] emit story:viewed failed:", err?.message || err);
   }
 
-  return { success: true, alreadyViewed: false, viewCount: updatedStory.viewCount };
+  return {
+    success: true,
+    alreadyViewed: false,
+    viewCount: uniqueCount,
+    uniqueViewers: uniqueCount,
+  };
 };
 
 /**
@@ -428,26 +555,61 @@ export const reactToStory = async (storyId, viewerId, emoji) => {
 
   const ownerIdStr = String(story.userId);
   const viewerIdStr = String(viewerId);
+  const reactedAt = new Date();
+  let uniqueCount = getDeduplicatedViews(story.views, ownerIdStr).length;
 
-  // Check if view entry already exists
-  const viewIndex = story.views.findIndex(
-    (v) => String(v.userId) === viewerIdStr
-  );
+  if (ownerIdStr !== viewerIdStr) {
+    // Ensure a unique view record exists atomically first, then attach the reaction atomically
+    await Story.findOneAndUpdate(
+      {
+        _id: storyId,
+        expiresAt: { $gt: now },
+        "views.userId": { $ne: viewerId },
+      },
+      {
+        $push: {
+          views: {
+            userId: viewerId,
+            viewedAt: reactedAt,
+            reaction: emoji,
+            reactedAt,
+          },
+        },
+        $inc: { viewCount: 1 },
+      },
+      { new: true }
+    );
 
-  if (viewIndex >= 0) {
-    story.views[viewIndex].reaction = emoji;
-    story.views[viewIndex].reactedAt = new Date();
-  } else {
-    story.views.push({
-      userId: viewerId,
-      viewedAt: new Date(),
-      reaction: emoji,
-      reactedAt: new Date(),
-    });
-    story.viewCount = story.views.length;
+    const updatedAfterReact = await Story.findOneAndUpdate(
+      {
+        _id: storyId,
+        expiresAt: { $gt: now },
+        "views.userId": viewerId,
+      },
+      {
+        $set: {
+          "views.$.reaction": emoji,
+          "views.$.reactedAt": reactedAt,
+        },
+      },
+      { new: true }
+    ).lean();
+
+    if (updatedAfterReact) {
+      uniqueCount = getDeduplicatedViews(updatedAfterReact.views, ownerIdStr).length;
+      if (updatedAfterReact.viewCount !== uniqueCount) {
+        await Story.updateOne({ _id: storyId }, { $set: { viewCount: uniqueCount } });
+      }
+      recordStoryMetric({
+        eventType: "story_view",
+        storyId: story._id,
+        ownerId: story.userId,
+        mediaType: story.mediaType,
+        viewerHash: hashViewerId(viewerIdStr),
+        dedupKey: `view:${story._id}:${viewerIdStr}`,
+      });
+    }
   }
-
-  await story.save();
 
   // Real-time socket notification to story owner
   try {
@@ -456,7 +618,9 @@ export const reactToStory = async (storyId, viewerId, emoji) => {
       storyId: String(storyId),
       viewer: sanitizeUser(viewerUser),
       emoji,
-      reactedAt: new Date(),
+      reactedAt,
+      viewCount: uniqueCount,
+      uniqueViewers: uniqueCount,
     });
 
     if (ownerIdStr !== viewerIdStr) {
@@ -573,6 +737,11 @@ export const deleteStory = async (storyId, userId) => {
       storyId: String(storyId),
       userId: String(userId),
     });
+    emitAdminEvent("admin:stories", "admin:story:deleted", {
+      storyId: String(storyId),
+      ownerId: String(userId),
+      deletedBy: String(userId),
+    });
   } catch (sockErr) {
     console.error("[story] emit story:deleted failed:", sockErr?.message || sockErr);
   }
@@ -604,15 +773,16 @@ export const getStoryViewers = async (
     );
   }
 
-  const viewers = (story.views || []).map((v) => ({
+  const dedupedViews = getDeduplicatedViews(story.views || [], story.userId);
+  const viewers = dedupedViews.map((v) => ({
     user: sanitizeUser(v.userId),
     viewedAt: v.viewedAt,
     reaction: v.reaction || null,
     reactedAt: v.reactedAt || null,
   }));
 
-  // Reverse so newest viewers appear first
-  viewers.reverse();
+  // Sort newest viewers first deterministically
+  viewers.sort((a, b) => new Date(b.viewedAt || 0).getTime() - new Date(a.viewedAt || 0).getTime());
 
   const numPage = Math.max(1, parseInt(page, 10) || 1);
   const numLimit = Math.max(1, parseInt(limit, 10) || 50);
@@ -622,6 +792,7 @@ export const getStoryViewers = async (
   return {
     storyId: String(story._id),
     totalViews: viewers.length,
+    uniqueViewers: viewers.length,
     page: numPage,
     limit: numLimit,
     hasMore: viewers.length > startIndex + numLimit,
@@ -646,18 +817,22 @@ export const getMyStories = async (userId) => {
     const remainingHours = Math.floor(remainingMs / (1000 * 60 * 60));
     const remainingMinutes = Math.floor((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
 
-    // Calculate reaction breakdown
+    const dedupedViews = getDeduplicatedViews(story.views || [], userId);
+
+    // Calculate reaction breakdown from deduplicated viewers
     const reactionCounts = {};
-    for (const v of story.views || []) {
+    for (const v of dedupedViews) {
       if (v.reaction) {
         reactionCounts[v.reaction] = (reactionCounts[v.reaction] || 0) + 1;
       }
     }
 
+    const { views: _omittedViews, ...safeStory } = story;
+
     return {
-      ...story,
-      viewCount: story.views?.length || 0,
-      uniqueViewers: story.views?.length || 0,
+      ...safeStory,
+      viewCount: dedupedViews.length,
+      uniqueViewers: dedupedViews.length,
       reactionCounts,
       remainingMs,
       remainingFormatted: `${remainingHours}h ${remainingMinutes}m`,

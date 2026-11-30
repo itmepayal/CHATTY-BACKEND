@@ -1,5 +1,13 @@
 import { GoogleGenAI } from "@google/genai";
 import { geminiApiKey } from "../../../shared/constants/app.constants.js";
+import { assertServiceFeatureEnabled } from "../../../middlewares/feature-flags.middleware.js";
+import {
+  classifyAiFailure,
+  extractUsageMetadataTokens,
+  getAiGovernanceConfig,
+  recordAiRequestTelemetry,
+  resolveEffectiveGeminiConfig,
+} from "../../ai/services/aiGovernance.service.js";
 
 const SUPPORTED_LANGUAGES = {
   en: "English",
@@ -88,6 +96,8 @@ const FALLBACK_DICTIONARY = {
  * @returns {Promise<{ translatedText: string, provider: string }>}
  */
 export async function translateCaption(text, sourceLang = "en", targetLang = "es") {
+  await assertServiceFeatureEnabled("ai");
+
   if (!text || typeof text !== "string") {
     return { translatedText: "", provider: "noop" };
   }
@@ -103,22 +113,58 @@ export async function translateCaption(text, sourceLang = "en", targetLang = "es
   const targetLangName = SUPPORTED_LANGUAGES[tLang] || "English";
   const sourceLangName = SUPPORTED_LANGUAGES[sLang] || "Auto";
 
-  // Try Gemini API if key is configured
+  const runtimeCfg = await resolveEffectiveGeminiConfig();
+  const governanceCfg = await getAiGovernanceConfig();
+  const callingRule = governanceCfg?.featureFlags?.calling_ai;
+  if (callingRule && callingRule.enabled === false) {
+    return {
+      translatedText: `[${targetLangName}] ${cleanText}`,
+      provider: "disabled",
+      sourceLang: sLang,
+      targetLang: tLang,
+    };
+  }
+
+  // Try Gemini API if key is configured and Gemini provider is enabled
   const client = getAiClient();
-  if (client) {
+  const captionModel = runtimeCfg?.primaryModel || process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  if (client && runtimeCfg?.geminiEnabled !== false) {
+    const startedAt = Date.now();
     try {
       const prompt = `You are a real-time speech caption translator for voice and video calls. Translate the following text directly from ${sourceLangName} to ${targetLangName}. Return ONLY the translated sentence, with no commentary, no markdown, and no quotes.\n\nText: ${cleanText}`;
       
       const response = await client.models.generateContent({
-        model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+        model: captionModel,
         contents: prompt,
       });
 
       const translated = response.text ? response.text.trim() : "";
       if (translated) {
+        const tokens = extractUsageMetadataTokens(response);
+        await recordAiRequestTelemetry({
+          feature: "calling.caption_translation",
+          category: "calling",
+          provider: "gemini",
+          model: captionModel,
+          status: "success",
+          latencyMs: Date.now() - startedAt,
+          ...tokens,
+          httpStatus: 200,
+        });
         return { translatedText: translated, provider: "gemini", sourceLang: sLang, targetLang: tLang };
       }
     } catch (err) {
+      await recordAiRequestTelemetry({
+        feature: "calling.caption_translation",
+        category: "calling",
+        provider: "gemini",
+        model: captionModel,
+        status: "error",
+        failureCategory: classifyAiFailure(err, err?.status || 502),
+        latencyMs: Date.now() - startedAt,
+        httpStatus: err?.status || 502,
+        errorMessage: err?.message,
+      });
       console.warn("[call:caption] Gemini translation error, using fallback:", err?.message || err);
     }
   }
@@ -126,6 +172,15 @@ export async function translateCaption(text, sourceLang = "en", targetLang = "es
   // Graceful fallback for offline / demo environments
   const lower = cleanText.toLowerCase().replace(/[.,?!]/g, "").trim();
   if (FALLBACK_DICTIONARY[lower]?.[tLang]) {
+    await recordAiRequestTelemetry({
+      feature: "calling.caption_translation",
+      category: "calling",
+      provider: "local",
+      model: "dictionary",
+      status: "fallback",
+      latencyMs: 1,
+      httpStatus: 200,
+    });
     return {
       translatedText: FALLBACK_DICTIONARY[lower][tLang],
       provider: "dictionary",
@@ -133,6 +188,16 @@ export async function translateCaption(text, sourceLang = "en", targetLang = "es
       targetLang: tLang,
     };
   }
+
+  await recordAiRequestTelemetry({
+    feature: "calling.caption_translation",
+    category: "calling",
+    provider: "local",
+    model: "prefix-fallback",
+    status: "fallback",
+    latencyMs: 1,
+    httpStatus: 200,
+  });
 
   return {
     translatedText: `[${targetLangName}] ${cleanText}`,

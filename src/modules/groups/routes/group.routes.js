@@ -82,6 +82,19 @@ router
     groupController.sendGroupMessage,
   );
 
+if (typeof groupController.getGroupMessageCount !== "function") {
+  throw new TypeError(
+    "[Groups] Invalid route dependency: groupController.getGroupMessageCount must be a function",
+  );
+}
+
+router.get(
+  "/:id/messages/count",
+  validateGroupIdParam,
+  requireChatUnlocked("id"),
+  groupController.getGroupMessageCount,
+);
+
 router.get(
   "/:id/messages/pinned",
   validateGroupIdParam,

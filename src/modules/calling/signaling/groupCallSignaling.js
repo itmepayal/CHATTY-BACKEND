@@ -5,19 +5,31 @@ import User from "../../users/models/users.model.js";
 import { isUserInCall } from "./callSignaling.js";
 import { canViewProfilePhoto } from "../../privacy/services/privacy-visibility.service.js";
 import {
+  CALL_END_ACTOR_TYPE,
+  CALL_LIVE_STATUS,
   CALL_STATUS,
   CALL_SOCKET_EVENTS,
   CALL_LIMITS,
   CALL_REACTIONS,
+  getCallRuntimeConfig,
 } from "../constants/call.constants.js";
 import {
   validateSdp,
   validateIceCandidate,
   validateMediaPayload,
 } from "./webrtc-validator.js";
-import { createGroupCallRecord } from "../services/group-call.service.js";
 import { socketLimiter } from "../../../infrastructure/socket/socket-rate-limit.js";
 import { SOCKET_RATE_LIMITS } from "../../../shared/constants/rate-limit.constants.js";
+import { getPlatformSettings } from "../../admin/settings/settings.service.js";
+import GroupCall from "../models/group-call.model.js";
+import {
+  emitAdminCallLifecycleEvent,
+  finalizeGroupCallRecord,
+  persistGroupCallInitiated,
+  recordCallQualityTelemetry,
+  recordGroupParticipantEvent,
+  touchCallHeartbeat,
+} from "../services/call-lifecycle.service.js";
 
 const MAX_PARTICIPANTS = CALL_LIMITS.MAX_GROUP_CALL_PARTICIPANTS;
 const RING_TIMEOUT_MS = CALL_LIMITS.GROUP_RING_TIMEOUT_MS;
@@ -29,6 +41,19 @@ export const isUserInGroupCall = (userId) => userGroup.has(String(userId));
 
 export const getActiveGroupCall = (groupId) =>
   calls.get(String(groupId)) || null;
+
+export const getActiveGroupCallsSnapshot = () =>
+  Array.from(calls.values()).map((c) => ({
+    callId: c.callId,
+    groupId: String(c.groupId),
+    type: c.type,
+    startedBy: String(c.startedBy),
+    hostId: String(c.hostId || c.startedBy),
+    startedAt: c.startedAt ? new Date(c.startedAt).toISOString() : null,
+    answeredAt: c.connectedAt ? new Date(c.connectedAt).toISOString() : null,
+    participantCount: c.participants ? c.participants.size : 0,
+    participants: Array.from(c.participants?.keys?.() || []),
+  }));
 
 const isId = (id) => mongoose.Types.ObjectId.isValid(id);
 
@@ -49,7 +74,16 @@ const getProfile = async (userId, fallbackName) => {
   }
 };
 
-async function finishCall(io, call, { status, reason = "" }) {
+async function finishCall(
+  io,
+  call,
+  {
+    status,
+    reason = "",
+    endedBy = null,
+    endedByType = CALL_END_ACTOR_TYPE.USER,
+  },
+) {
   if (!call || calls.get(call.groupId) !== call) return;
 
   if (call.timer) {
@@ -67,6 +101,11 @@ async function finishCall(io, call, { status, reason = "" }) {
     ? Math.max(0, Math.round((endedAt - call.connectedAt) / 1000))
     : 0;
   const finalStatus = call.everMulti ? CALL_STATUS.COMPLETED : status;
+  const actorType = Object.values(CALL_END_ACTOR_TYPE).includes(endedByType)
+    ? endedByType
+    : endedBy
+      ? CALL_END_ACTOR_TYPE.USER
+      : CALL_END_ACTOR_TYPE.SYSTEM;
 
   const payload = {
     callId: call.callId,
@@ -74,20 +113,28 @@ async function finishCall(io, call, { status, reason = "" }) {
     status: finalStatus,
     reason,
     duration,
+    endedBy: endedBy ? String(endedBy) : null,
+    endedByType: actorType,
   };
 
   try {
-    await createGroupCallRecord({
+    await finalizeGroupCallRecord({
       callId: call.callId,
       groupId: call.groupId,
       startedBy: call.startedBy,
+      hostId: call.hostId || call.startedBy,
       type: call.type,
       status: finalStatus,
       startedAt: call.startedAt,
+      answeredAt: call.connectedAt || null,
       endedAt,
       duration,
       participants: [...call.everJoined],
       maxParticipants: call.maxParticipants,
+      endedBy,
+      endedByType: actorType,
+      endReason: reason,
+      readBy: [call.startedBy],
     });
   } catch (err) {
     console.error("[gcall] history save failed:", err?.message || err);
@@ -96,6 +143,17 @@ async function finishCall(io, call, { status, reason = "" }) {
   for (const memberId of call.memberIds) {
     io.to(memberId).emit(CALL_SOCKET_EVENTS.GCALL_ENDED, payload);
   }
+
+  emitAdminCallLifecycleEvent("admin:call:ended", {
+    callId: call.callId,
+    kind: "group",
+    groupId: call.groupId,
+    type: call.type,
+    status: finalStatus,
+    reason: reason || finalStatus,
+    duration,
+    endedByType: actorType,
+  });
 }
 
 function removeParticipant(io, call, userId, reason = "left") {
@@ -118,20 +176,73 @@ function removeParticipant(io, call, userId, reason = "left") {
   call.participants.delete(userId);
   userGroup.delete(userId);
 
+  let nextHostId = null;
+  if (
+    String(call.hostId || call.startedBy) === String(userId) &&
+    call.participants.size >= 2
+  ) {
+    const [firstRemainingId] = call.participants.keys();
+    if (firstRemainingId) {
+      call.hostId = firstRemainingId;
+      nextHostId = firstRemainingId;
+      for (const p of call.participants.values()) {
+        if (p.socketId) {
+          io.to(p.socketId).emit(CALL_SOCKET_EVENTS.GCALL_HOST_CHANGED, {
+            callId: call.callId,
+            groupId: call.groupId,
+            hostId: nextHostId,
+            previousHostId: userId,
+          });
+        }
+      }
+    }
+  }
+
+  const leaveEvent =
+    reason === "removed-by-host"
+      ? "kicked"
+      : reason === "disconnected"
+        ? "disconnected"
+        : "left";
+
+  recordGroupParticipantEvent({
+    callId: call.callId,
+    userId,
+    event: leaveEvent,
+    reason,
+    newHostId: nextHostId,
+  }).catch(() => {});
+
+  emitAdminCallLifecycleEvent("admin:call:participant_left", {
+    callId: call.callId,
+    kind: "group",
+    groupId: call.groupId,
+    participantCount: call.participants.size,
+    reason,
+  });
+
   for (const p of call.participants.values()) {
     io.to(p.socketId).emit(CALL_SOCKET_EVENTS.GCALL_PEER_LEFT, {
       callId: call.callId,
       userId,
       reason,
+      hostId: call.hostId || call.startedBy,
     });
   }
 
   if (call.participants.size === 0) {
-    finishCall(io, call, { status: CALL_STATUS.CANCELLED, reason: "empty" });
+    finishCall(io, call, {
+      status: CALL_STATUS.CANCELLED,
+      reason: "empty",
+      endedBy: userId,
+      endedByType: CALL_END_ACTOR_TYPE.USER,
+    });
   } else if (call.participants.size === 1 && call.everMulti) {
     finishCall(io, call, {
       status: CALL_STATUS.COMPLETED,
       reason: "everyone-left",
+      endedBy: userId,
+      endedByType: CALL_END_ACTOR_TYPE.USER,
     });
   }
 }
@@ -143,8 +254,130 @@ export const terminateGroupCallByGroup = (
 ) => {
   const call = calls.get(String(groupId));
   if (call && io) {
-    finishCall(io, call, { status: CALL_STATUS.CANCELLED, reason });
+    finishCall(io, call, {
+      status: CALL_STATUS.CANCELLED,
+      reason,
+      endedByType: CALL_END_ACTOR_TYPE.SYSTEM,
+    });
   }
+};
+
+export const terminateActiveGroupCallByAdmin = async (
+  io,
+  callIdOrGroupId,
+  reason = "terminated-by-admin",
+  adminUserId = null,
+) => {
+  const targetKey = String(callIdOrGroupId);
+  const call =
+    calls.get(targetKey) ||
+    Array.from(calls.values()).find((c) => c.callId === targetKey);
+
+  if (call) {
+    const finalStatus = call.everMulti
+      ? CALL_STATUS.COMPLETED
+      : CALL_STATUS.CANCELLED;
+    await finishCall(io, call, {
+      status: finalStatus,
+      reason,
+      endedBy: adminUserId || null,
+      endedByType: CALL_END_ACTOR_TYPE.ADMIN,
+    });
+    return true;
+  }
+
+  const existing = await GroupCall.findOne({ callId: targetKey }).lean();
+  if (
+    !existing ||
+    !["initiated", "ringing", "accepted", "reconnecting"].includes(existing.status)
+  ) {
+    return false;
+  }
+
+  const endedAt = new Date();
+  const wasConnected = Boolean(
+    existing.answeredAt || (existing.participants || []).length >= 2,
+  );
+  const finalStatus = wasConnected
+    ? CALL_STATUS.COMPLETED
+    : CALL_STATUS.CANCELLED;
+  const baseStart = existing.answeredAt || existing.startedAt || endedAt;
+  const duration = wasConnected
+    ? Math.max(0, Math.round((endedAt.getTime() - new Date(baseStart).getTime()) / 1000))
+    : 0;
+
+  const updated = await finalizeGroupCallRecord({
+    callId: existing.callId,
+    groupId: existing.groupId,
+    startedBy: existing.startedBy,
+    hostId: existing.hostId,
+    type: existing.type,
+    status: finalStatus,
+    startedAt: existing.startedAt,
+    answeredAt: existing.answeredAt,
+    endedAt,
+    duration,
+    participants: existing.participants || [],
+    maxParticipants: existing.maxParticipants || 1,
+    endedBy: adminUserId || null,
+    endedByType: CALL_END_ACTOR_TYPE.ADMIN,
+    endReason: reason,
+    readBy: existing.readBy || [],
+  });
+
+  if (!updated) return false;
+  if (io) {
+    const groupDoc = await Group.findById(existing.groupId)
+      .select("members.userId")
+      .lean();
+    const payload = {
+      callId: existing.callId,
+      groupId: String(existing.groupId),
+      status: finalStatus,
+      reason,
+      endedByType: CALL_END_ACTOR_TYPE.ADMIN,
+      duration,
+    };
+    if (groupDoc?.members?.length) {
+      for (const m of groupDoc.members) {
+        io.to(String(m.userId)).emit(CALL_SOCKET_EVENTS.GCALL_ENDED, payload);
+      }
+    } else {
+      io.to(`group_${existing.groupId}`).emit(
+        CALL_SOCKET_EVENTS.GCALL_ENDED,
+        payload,
+      );
+    }
+  }
+  emitAdminCallLifecycleEvent("admin:call:ended", {
+    callId: existing.callId,
+    kind: "group",
+    groupId: String(existing.groupId),
+    status: finalStatus,
+    reason,
+    endedByType: CALL_END_ACTOR_TYPE.ADMIN,
+    duration,
+  });
+  return true;
+};
+
+export const terminateAllActiveGroupCalls = async (
+  io,
+  reason = "calls-disabled-by-admin",
+) => {
+  const snapshot = Array.from(calls.values());
+  let terminated = 0;
+  for (const call of snapshot) {
+    if (io) {
+      await finishCall(io, call, {
+        status: CALL_STATUS.CANCELLED,
+        reason,
+        endedByType: CALL_END_ACTOR_TYPE.ADMIN,
+      });
+      terminated += 1;
+    }
+  }
+  return terminated;
 };
 
 export const evictMemberFromGroupCall = (
@@ -174,11 +407,26 @@ export function registerGroupCallHandlers(io, socket) {
   socket.on(CALL_SOCKET_EVENTS.GCALL_START, async (payload, ack) => {
     const reply = typeof ack === "function" ? ack : () => {};
     try {
+      const platformSettings = await getPlatformSettings();
+      if (platformSettings?.callsEnabled === false) {
+        return reply({
+          ok: false,
+          code: "CALLING_DISABLED",
+          reason: "calls-disabled",
+          message: "Audio & Video Calling is currently disabled by the administrator.",
+        });
+      }
+
       const { groupId, type } = payload || {};
       if (!isId(groupId) || !["audio", "video"].includes(type)) {
         return reply({ ok: false, reason: "invalid" });
       }
       const gid = String(groupId);
+
+      const starterUser = await User.findById(userId).select("status").lean();
+      if (!starterUser || starterUser.status !== "active") {
+        return reply({ ok: false, reason: "not-allowed" });
+      }
 
       const group = await Group.findOne({
         _id: gid,
@@ -204,14 +452,28 @@ export function registerGroupCallHandlers(io, socket) {
 
       const profile = await getProfile(userId, socket.data?.fullName);
 
+      // Re-check atomic room lock after awaits to prevent concurrent start race
+      if (calls.has(gid)) {
+        const raced = calls.get(gid);
+        return reply({
+          ok: false,
+          reason: "active",
+          callId: raced.callId,
+          type: raced.type,
+        });
+      }
+
       const callId = crypto.randomUUID();
+      const startedAt = new Date();
+      const ringTimeoutMs = getCallRuntimeConfig().ringTimeoutMs || RING_TIMEOUT_MS;
       const call = {
         callId,
         groupId: gid,
         groupName: group.name,
         type,
         startedBy: userId,
-        startedAt: new Date(),
+        hostId: userId,
+        startedAt,
         connectedAt: null,
         everMulti: false,
         everJoined: new Set([userId]),
@@ -234,17 +496,40 @@ export function registerGroupCallHandlers(io, socket) {
         finishCall(io, call, {
           status: CALL_STATUS.MISSED,
           reason: "no-answer",
+          endedByType: CALL_END_ACTOR_TYPE.SYSTEM,
         });
-      }, RING_TIMEOUT_MS);
+      }, ringTimeoutMs);
 
       calls.set(gid, call);
       userGroup.set(userId, gid);
+
+      persistGroupCallInitiated({
+        callId,
+        groupId: gid,
+        startedBy: userId,
+        hostId: userId,
+        type,
+        status: CALL_LIVE_STATUS.RINGING,
+        participants: [userId],
+        startedAt,
+      }).catch((err) =>
+        console.error("[gcall] persist init failed:", err?.message || err),
+      );
+
+      emitAdminCallLifecycleEvent("admin:call:created", {
+        callId,
+        kind: "group",
+        groupId: gid,
+        type,
+        status: CALL_LIVE_STATUS.RINGING,
+      });
 
       const incoming = {
         callId,
         groupId: gid,
         groupName: group.name,
         type,
+        hostId: userId,
         starter: profile,
       };
 
@@ -261,7 +546,7 @@ export function registerGroupCallHandlers(io, socket) {
         }
       }
 
-      reply({ ok: true, callId, me: profile });
+      reply({ ok: true, callId, hostId: userId, me: profile });
     } catch (err) {
       console.error("[gcall] start failed:", err?.message || err);
       reply({ ok: false, reason: "error" });
@@ -271,11 +556,26 @@ export function registerGroupCallHandlers(io, socket) {
   socket.on(CALL_SOCKET_EVENTS.GCALL_JOIN, async (payload, ack) => {
     const reply = typeof ack === "function" ? ack : () => {};
     try {
+      const platformSettings = await getPlatformSettings();
+      if (platformSettings?.callsEnabled === false) {
+        return reply({
+          ok: false,
+          code: "CALLING_DISABLED",
+          reason: "calls-disabled",
+          message: "Audio & Video Calling is currently disabled by the administrator.",
+        });
+      }
+
       const gid = String(payload?.groupId || "");
       if (!isId(gid)) return reply({ ok: false, reason: "invalid" });
 
       const call = calls.get(gid);
       if (!call) return reply({ ok: false, reason: "no-call" });
+
+      const joinerUser = await User.findById(userId).select("status").lean();
+      if (!joinerUser || joinerUser.status !== "active") {
+        return reply({ ok: false, reason: "not-allowed" });
+      }
 
       const isMember = await Group.exists({
         _id: gid,
@@ -285,23 +585,31 @@ export function registerGroupCallHandlers(io, socket) {
         return reply({ ok: false, reason: "not-member" });
       }
 
+      const maxAllowed = getCallRuntimeConfig().maxGroupParticipants || MAX_PARTICIPANTS;
+
       if (call.participants.has(userId)) {
         const currentP = call.participants.get(userId);
         if (currentP.socketId === socket.id) {
           return reply({ ok: false, reason: "already-joined" });
         }
+        const previousSocketId = currentP.socketId;
         currentP.socketId = socket.id;
+        if (previousSocketId) {
+          io.to(previousSocketId).emit(CALL_SOCKET_EVENTS.GCALL_JOINED_ELSEWHERE, {
+            callId: call.callId,
+          });
+        }
       } else {
         if (isUserInCall(userId) || isUserInGroupCall(userId)) {
           return reply({ ok: false, reason: "busy" });
         }
-        if (call.participants.size >= MAX_PARTICIPANTS) {
+        if (call.participants.size >= maxAllowed) {
           return reply({ ok: false, reason: "full" });
         }
 
         const profile = await getProfile(userId, socket.data?.fullName);
 
-        if (call.participants.size >= MAX_PARTICIPANTS) {
+        if (call.participants.size >= maxAllowed) {
           return reply({ ok: false, reason: "unavailable" });
         }
 
@@ -323,14 +631,33 @@ export function registerGroupCallHandlers(io, socket) {
           call.participants.size,
         );
 
+        let becameAccepted = false;
         if (!call.everMulti) {
           call.everMulti = true;
           call.connectedAt = new Date();
+          becameAccepted = true;
           if (call.timer) {
             clearTimeout(call.timer);
             call.timer = null;
           }
         }
+
+        recordGroupParticipantEvent({
+          callId: call.callId,
+          userId,
+          event: "joined",
+          reason: "joined",
+          allParticipants: [...call.everJoined],
+          maxParticipants: call.maxParticipants,
+          becameAccepted,
+        }).catch(() => {});
+
+        emitAdminCallLifecycleEvent("admin:call:participant_joined", {
+          callId: call.callId,
+          kind: "group",
+          groupId: call.groupId,
+          participantCount: call.participants.size,
+        });
 
         socket.to(userId).emit(CALL_SOCKET_EVENTS.GCALL_JOINED_ELSEWHERE, {
           callId: call.callId,
@@ -342,6 +669,7 @@ export function registerGroupCallHandlers(io, socket) {
           if (targetSocket) {
             io.to(targetSocket).emit(CALL_SOCKET_EVENTS.GCALL_PEER_JOINED, {
               callId: call.callId,
+              hostId: call.hostId || call.startedBy,
               ...profile,
               avatar: canView ? profile.avatar : "",
             });
@@ -362,6 +690,7 @@ export function registerGroupCallHandlers(io, socket) {
           ok: true,
           callId: call.callId,
           type: call.type,
+          hostId: call.hostId || call.startedBy,
           peers: safePeers,
           screenSharingUserId: call.screenSharingUserId || null,
         });
@@ -403,7 +732,9 @@ export function registerGroupCallHandlers(io, socket) {
     });
   });
 
-  socket.on(CALL_SOCKET_EVENTS.GCALL_SIGNAL, ({ callId, to, data } = {}) => {
+  socket.on(CALL_SOCKET_EVENTS.GCALL_SIGNAL, async ({ callId, to, data } = {}) => {
+    const platformSettings = await getPlatformSettings().catch(() => null);
+    if (platformSettings?.callsEnabled === false) return;
     const call = myCall(callId);
     if (!call || !data || !to || String(to) === userId) return;
 
@@ -503,8 +834,24 @@ export function registerGroupCallHandlers(io, socket) {
     reply({ ok: true });
   });
 
-  socket.on(CALL_SOCKET_EVENTS.GCALL_CAPTION, ({ callId, text, isFinal, sourceLang } = {}, ack) => {
+  socket.on(CALL_SOCKET_EVENTS.GCALL_CAPTION, async ({ callId, text, isFinal, sourceLang } = {}, ack) => {
     const reply = typeof ack === "function" ? ack : () => {};
+    const platformSettings = await getPlatformSettings().catch(() => null);
+    if (platformSettings?.callsEnabled === false) {
+      return reply({
+        ok: false,
+        code: "CALLING_DISABLED",
+        reason: "calls-disabled",
+        message: "Audio & Video Calling is currently disabled by the administrator.",
+      });
+    }
+    if (platformSettings?.aiAssistantEnabled === false) {
+      return reply({
+        ok: false,
+        reason: "ai-disabled",
+        message: "AI Assistant features are currently disabled by platform administrators.",
+      });
+    }
     const call = myCall(callId);
     if (!call) return reply({ ok: false, reason: "not-found" });
 
@@ -560,12 +907,12 @@ export function registerGroupCallHandlers(io, socket) {
     }
 
     // Host or active sharer authorization:
-    // If stopping, only the active sharer or the host (call starter) can stop it
+    // If stopping, only the active sharer or the host can stop it
     if (
       !isSharing &&
       call.screenSharingUserId &&
       String(call.screenSharingUserId) !== String(userId) &&
-      String(call.startedBy) !== String(userId)
+      String(call.hostId || call.startedBy) !== String(userId)
     ) {
       return reply({ ok: false, reason: "not-authorized" });
     }
@@ -603,8 +950,8 @@ export function registerGroupCallHandlers(io, socket) {
       return reply({ ok: false, reason: "rate_limited" });
     }
 
-    // Authorization: Only the call starter (host) can kick participants
-    if (String(call.startedBy) !== String(userId)) {
+    // Authorization: Only the current host can kick participants
+    if (String(call.hostId || call.startedBy) !== String(userId)) {
       return reply({ ok: false, reason: "unauthorized", message: "Only the call host can remove participants." });
     }
 
@@ -644,8 +991,8 @@ export function registerGroupCallHandlers(io, socket) {
       return reply({ ok: false, reason: "rate_limited" });
     }
 
-    // Only host can mute others
-    if (String(call.startedBy) !== String(userId)) {
+    // Only current host can mute others
+    if (String(call.hostId || call.startedBy) !== String(userId)) {
       return reply({ ok: false, reason: "unauthorized" });
     }
 
@@ -658,6 +1005,52 @@ export function registerGroupCallHandlers(io, socket) {
     }
 
     reply({ ok: true });
+  });
+
+  socket.on(CALL_SOCKET_EVENTS.GCALL_HEARTBEAT, ({ callId } = {}, ack) => {
+    const reply = typeof ack === "function" ? ack : () => {};
+    if (
+      !socketLimiter.consume(
+        userId,
+        CALL_SOCKET_EVENTS.CALL_HEARTBEAT,
+        SOCKET_RATE_LIMITS.CALL_HEARTBEAT,
+      )
+    ) {
+      return reply({ ok: false, reason: "rate_limited" });
+    }
+    const call = myCall(callId);
+    if (!call) return reply({ ok: false, reason: "not-found" });
+    call.lastHeartbeatAt = new Date();
+    touchCallHeartbeat(callId, "group").catch(() => {});
+    reply({ ok: true, serverTime: Date.now() });
+  });
+
+  socket.on(CALL_SOCKET_EVENTS.GCALL_QUALITY_STATS, async (payload = {}, ack) => {
+    const reply = typeof ack === "function" ? ack : () => {};
+    if (
+      !socketLimiter.consume(
+        userId,
+        CALL_SOCKET_EVENTS.CALL_QUALITY_STATS,
+        SOCKET_RATE_LIMITS.CALL_QUALITY_STATS,
+      )
+    ) {
+      return reply({ ok: false, reason: "rate_limited" });
+    }
+
+    const { callId, ...metrics } = payload || {};
+    const call = myCall(callId);
+    if (!call) return reply({ ok: false, reason: "not-found" });
+
+    const result = await recordCallQualityTelemetry({
+      callId,
+      userId,
+      kind: "group",
+      payload: metrics,
+    });
+    if (!result.ok) {
+      return reply({ ok: false, reason: result.reason || "rejected" });
+    }
+    reply({ ok: true, qualitySummary: result.qualitySummary });
   });
 
   socket.on("disconnect", () => {

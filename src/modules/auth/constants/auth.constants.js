@@ -47,11 +47,14 @@ export const ACCOUNT_STATUS = Object.freeze({
   ACTIVE: "active",
   SUSPENDED: "suspended",
   DEACTIVATED: "deactivated",
+  BANNED: "banned",
 });
 
 export const AUTH_MESSAGES = Object.freeze({
   INVALID_CREDENTIALS: "Invalid email or password",
   ACCOUNT_SUSPENDED: "Your account has been suspended. Please contact support.",
+  ACCOUNT_BANNED: "Your account has been banned. Please contact support.",
+  ACCOUNT_DEACTIVATED: "Your account has been deactivated. Please contact support.",
   USER_NOT_FOUND: "User not found.",
   INVALID_SESSION: "Invalid session.",
   SESSION_REVOKED: "Session has been revoked. Please sign in again.",

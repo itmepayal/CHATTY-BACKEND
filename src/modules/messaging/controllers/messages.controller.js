@@ -241,13 +241,13 @@ export const deleteMessageForEveryone = asyncHandler(async (req, res) => {
 });
 
 export const reportUser = asyncHandler(async (req, res) => {
-  const { message } = await reportService.reportUser(
+  const { report, message } = await reportService.reportUser(
     req.user._id,
     req.params.id,
     req.body,
   );
 
-  return new ApiResponse(StatusCodes.CREATED, null, message).send(res);
+  return new ApiResponse(StatusCodes.CREATED, { report }, message).send(res);
 });
 
 export const getDisappearing = asyncHandler(async (req, res) => {

@@ -105,6 +105,44 @@ export const getIceServers = asyncHandler(async (req, res) => {
   ).send(res);
 });
 
+export const submitQualityTelemetry = asyncHandler(async (req, res) => {
+  const { callId } = req.params;
+  const { kind = "direct", ...metrics } = req.body || {};
+  const { recordCallQualityTelemetry } = await import(
+    "../services/call-lifecycle.service.js"
+  );
+
+  const result = await recordCallQualityTelemetry({
+    callId,
+    userId: req.user._id,
+    kind: kind === "group" ? "group" : "direct",
+    payload: metrics,
+  });
+
+  if (result.disabled) {
+    return new ApiResponse(
+      StatusCodes.OK,
+      { recorded: false, disabled: true },
+      "Call quality telemetry is disabled.",
+    ).send(res);
+  }
+  if (result.notFound) {
+    throw new ApiError(StatusCodes.NOT_FOUND, result.reason || "Call not found.");
+  }
+  if (result.forbidden) {
+    throw new ApiError(StatusCodes.FORBIDDEN, result.reason || "Unauthorized.");
+  }
+  if (!result.ok) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, result.reason || "Invalid telemetry payload.");
+  }
+
+  return new ApiResponse(
+    StatusCodes.OK,
+    { recorded: true, qualitySummary: result.qualitySummary },
+    "Call quality telemetry recorded.",
+  ).send(res);
+});
+
 export const translateCaption = asyncHandler(async (req, res) => {
   const { text, sourceLang, targetLang } = req.body || {};
   if (!text || typeof text !== "string") {
@@ -126,6 +164,7 @@ const callController = {
   bulkDeleteCallHistory,
   clearCallHistory,
   getIceServers,
+  submitQualityTelemetry,
   translateCaption,
 };
 
