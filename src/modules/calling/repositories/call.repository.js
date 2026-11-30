@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import Call from "../models/call.model.js";
 import { toObjectId } from "../../../shared/utils/object-id.util.js";
+import { CALL_TERMINAL_STATUSES } from "../constants/call.constants.js";
 
 export const findHistoryForUser = (
   userId,
@@ -11,6 +12,7 @@ export const findHistoryForUser = (
   const filter = {
     $or: [{ callerId: uid }, { receiverId: uid }],
     deletedFor: { $ne: uid },
+    status: { $in: CALL_TERMINAL_STATUSES },
   };
 
   if (status) {

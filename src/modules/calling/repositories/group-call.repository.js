@@ -1,5 +1,6 @@
 import GroupCall from "../models/group-call.model.js";
 import { toObjectId } from "../../../shared/utils/object-id.util.js";
+import { CALL_TERMINAL_STATUSES } from "../constants/call.constants.js";
 
 export const findForGroupAfter = (
   groupId,
@@ -10,6 +11,7 @@ export const findForGroupAfter = (
   const query = GroupCall.find({
     groupId: toObjectId(groupId),
     startedAt: { $gte: joinedAt },
+    status: { $in: CALL_TERMINAL_STATUSES },
   })
     .sort({ createdAt: -1 })
     .skip(skip)
@@ -25,7 +27,10 @@ export const findByGroupIds = (
   { skip = 0, limit = 20 } = {},
   options = {},
 ) => {
-  const query = GroupCall.find({ groupId: { $in: groupIds.map(toObjectId) } })
+  const query = GroupCall.find({
+    groupId: { $in: groupIds.map(toObjectId) },
+    status: { $in: CALL_TERMINAL_STATUSES },
+  })
     .sort({ createdAt: -1 })
     .skip(skip)
     .limit(limit)

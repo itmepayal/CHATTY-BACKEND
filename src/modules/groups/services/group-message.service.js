@@ -150,6 +150,8 @@ export const getGroupMessagesList = async ({ group, member, me, query }) => {
 };
 
 export const sendGroupMessageService = async ({ group, me, body, file }) => {
+  const { assertGroupGovernanceAllows } = await import("./group.service.js");
+  assertGroupGovernanceAllows(group, "send_message", me);
   let attachment = {};
   let clientId = null;
   try {
@@ -303,10 +305,14 @@ export const sendGroupMessageService = async ({ group, me, body, file }) => {
 
     // Trigger achievement activity & sticker usage in background
     trackActivity(me, "messages_sent", 1);
+    if (replyTo) {
+      trackActivity(me, "replies_sent", 1);
+    }
     const stickerIdToRecord =
       sticker?.stickerId || sticker?._id || sticker?.id;
     if (stickerIdToRecord) {
       recordStickerUsage(me, stickerIdToRecord, "group");
+      trackActivity(me, "stickers_sent", 1);
     }
 
     return { isDuplicate: false, payload };

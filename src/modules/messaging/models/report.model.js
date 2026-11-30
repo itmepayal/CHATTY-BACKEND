@@ -7,10 +7,24 @@ const ReportSchema = new mongoose.Schema(
       ref: "User",
       required: true,
     },
+    targetType: {
+      type: String,
+      enum: ["user", "message", "group"],
+      default: "user",
+      index: true,
+    },
+    groupId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Group",
+      default: null,
+      index: true,
+    },
     reportedUserId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      required: function () {
+        return this.targetType !== "group";
+      },
     },
     messageId: { type: mongoose.Schema.Types.ObjectId, ref: "Message" },
     reason: {
@@ -66,6 +80,28 @@ const ReportSchema = new mongoose.Schema(
       ],
       default: null,
     },
+    escalated: {
+      type: Boolean,
+      default: false,
+    },
+    escalatedAt: {
+      type: Date,
+      default: null,
+    },
+    escalatedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    escalationReason: {
+      type: String,
+      maxlength: 500,
+      default: null,
+    },
+    reopenedCount: {
+      type: Number,
+      default: 0,
+    },
   },
   { timestamps: true },
 );
@@ -73,6 +109,8 @@ const ReportSchema = new mongoose.Schema(
 ReportSchema.index({ reporterId: 1, reportedUserId: 1, createdAt: -1 });
 ReportSchema.index({ reportedUserId: 1, status: 1 });
 ReportSchema.index({ status: 1, createdAt: -1 });
+ReportSchema.index({ assignedTo: 1, status: 1, createdAt: -1 });
+ReportSchema.index({ escalated: 1, status: 1, createdAt: -1 });
 
-const Report = mongoose.model("Report", ReportSchema);
+const Report = mongoose.models.Report || mongoose.model("Report", ReportSchema);
 export default Report;

@@ -249,5 +249,75 @@
  *         $ref: '#/components/responses/AiBadGateway'
  *       503:
  *         $ref: '#/components/responses/AiUnavailable'
+ *
+ * /ai/image/generate:
+ *   post:
+ *     tags: [AI]
+ *     summary: Generate an AI image from a text prompt
+ *     description: Validates prompt (1-2000 chars), style enum, and aspectRatio enum, returning a generated image DTO.
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [prompt]
+ *             properties:
+ *               prompt:
+ *                 type: string
+ *                 maxLength: 2000
+ *                 example: A futuristic neon cyber workspace with holographic screens
+ *               style:
+ *                 type: string
+ *                 enum: [digital-art, minimalist-vector, 3d-render, anime-manga, photorealistic]
+ *                 default: digital-art
+ *               aspectRatio:
+ *                 type: string
+ *                 enum: [1:1, 16:9, 4:3]
+ *                 default: 1:1
+ *     responses:
+ *       200:
+ *         description: Image generated successfully
+ *       400:
+ *         $ref: '#/components/responses/BadRequest'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       429:
+ *         $ref: '#/components/responses/TooManyRequests'
+ *
+ * /ai/image/recent:
+ *   get:
+ *     tags: [AI]
+ *     summary: Fetch recent AI Studio generated images for the authenticated user
+ *     parameters:
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           default: 12
+ *           maximum: 30
+ *     responses:
+ *       200:
+ *         description: Recent images retrieved
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *
+ * /ai/image/{id}:
+ *   delete:
+ *     tags: [AI]
+ *     summary: Delete a generated AI Studio image owned by the authenticated user
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Image deleted
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
  */
 export {};

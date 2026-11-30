@@ -239,10 +239,14 @@ export const sendMessage = async (
 
   // Trigger achievement activity & sticker usage in background
   trackActivity(senderId, "messages_sent", 1);
+  if (replyTo) {
+    trackActivity(senderId, "replies_sent", 1);
+  }
   const stickerIdToRecord =
     parsedSticker?.stickerId || parsedSticker?._id || parsedSticker?.id;
   if (stickerIdToRecord) {
     recordStickerUsage(senderId, stickerIdToRecord, "direct");
+    trackActivity(senderId, "stickers_sent", 1);
   }
 
   return {

@@ -224,6 +224,26 @@ const NotificationSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    broadcastId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "NotificationBroadcast",
+      default: null,
+      index: true,
+    },
+    priority: {
+      type: String,
+      enum: ["low", "normal", "high", "critical"],
+      default: "normal",
+    },
+    deliveryStatus: {
+      type: String,
+      enum: ["queued", "sent", "delivered", "read", "failed", "cancelled"],
+      default: "sent",
+    },
+    deliveredAt: {
+      type: Date,
+      default: null,
+    },
     expiresAt: {
       type: Date,
       default: null,
@@ -241,8 +261,11 @@ const NotificationSchema = new mongoose.Schema(
 NotificationSchema.index({ recipientId: 1, createdAt: -1 });
 NotificationSchema.index({ recipientId: 1, isRead: 1, createdAt: -1 });
 NotificationSchema.index({ recipientId: 1, category: 1, createdAt: -1 });
+NotificationSchema.index({ broadcastId: 1, isRead: 1 });
 NotificationSchema.index({ dedupKey: 1 }, { sparse: true });
 NotificationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0, sparse: true });
 
-const Notification = mongoose.model("Notification", NotificationSchema);
+const Notification =
+  mongoose.models.Notification ||
+  mongoose.model("Notification", NotificationSchema);
 export default Notification;

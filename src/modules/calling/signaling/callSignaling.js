@@ -7,12 +7,15 @@ import { safeHandler } from "../../../infrastructure/socket/socket-safe.js";
 import { socketLimiter } from "../../../infrastructure/socket/socket-rate-limit.js";
 import { SOCKET_RATE_LIMITS } from "../../../shared/constants/rate-limit.constants.js";
 import {
+  CALL_END_ACTOR_TYPE,
+  CALL_LIVE_STATUS,
   CALL_STATUS,
   CALL_LIFECYCLE_STATE,
   CALL_SOCKET_EVENTS,
   CALL_LIMITS,
   CALL_RING_TIMEOUT_MS,
   CALL_REACTIONS,
+  getCallRuntimeConfig,
 } from "../constants/call.constants.js";
 import {
   validateSdp,
@@ -22,9 +25,17 @@ import {
   isValidQuality,
   sanitizeReason,
 } from "./webrtc-validator.js";
-import { createCallRecord } from "../services/call.service.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
 import { getPlatformSettings } from "../../admin/settings/settings.service.js";
+import Call from "../models/call.model.js";
+import {
+  emitAdminCallLifecycleEvent,
+  finalizeDirectCallRecord,
+  persistDirectCallInitiated,
+  recordCallQualityTelemetry,
+  touchCallHeartbeat,
+  transitionDirectCallRecord,
+} from "../services/call-lifecycle.service.js";
 
 const RING_TIMEOUT_MS = CALL_RING_TIMEOUT_MS || CALL_LIMITS.RING_TIMEOUT_MS;
 
@@ -65,19 +76,78 @@ export const getActiveCallsSnapshot = () =>
     state: c.state,
     startedAt: c.startedAt ? new Date(c.startedAt).toISOString() : null,
     answeredAt: c.answeredAt ? new Date(c.answeredAt).toISOString() : null,
+    lastHeartbeatAt: c.lastHeartbeatAt
+      ? new Date(c.lastHeartbeatAt).toISOString()
+      : null,
   }));
 
 export const terminateActiveCallByAdmin = async (
   io,
   callId,
   reason = "terminated-by-admin",
+  adminUserId = null,
 ) => {
-  const call = calls.get(String(callId));
-  if (!call) return false;
-  await finishCall(io, String(callId), {
-    status: CALL_STATUS.CANCELLED,
-    endedBy: null,
+  const id = String(callId);
+  const call = calls.get(id);
+  if (call) {
+    const finalStatus = call.answeredAt
+      ? CALL_STATUS.COMPLETED
+      : CALL_STATUS.CANCELLED;
+    await finishCall(io, id, {
+      status: finalStatus,
+      endedBy: adminUserId || null,
+      endedByType: CALL_END_ACTOR_TYPE.ADMIN,
+      reason,
+    });
+    return true;
+  }
+
+  // Fallback for persisted active calls running on another worker or stale DB doc
+  const existing = await Call.findOne({ callId: id }).lean();
+  if (!existing || !["initiated", "ringing", "accepted", "reconnecting"].includes(existing.status)) {
+    return false;
+  }
+  const endedAt = new Date();
+  const finalStatus = existing.answeredAt
+    ? CALL_STATUS.COMPLETED
+    : CALL_STATUS.CANCELLED;
+  const duration = existing.answeredAt
+    ? Math.max(0, Math.round((endedAt.getTime() - new Date(existing.answeredAt).getTime()) / 1000))
+    : 0;
+
+  const updated = await finalizeDirectCallRecord({
+    callId: id,
+    callerId: existing.callerId,
+    receiverId: existing.receiverId,
+    type: existing.type,
+    status: finalStatus,
+    startedAt: existing.startedAt,
+    answeredAt: existing.answeredAt,
+    endedAt,
+    duration,
+    activeDuration: duration,
+    endedBy: adminUserId || null,
+    endedByType: CALL_END_ACTOR_TYPE.ADMIN,
+    endReason: reason,
+  });
+
+  if (!updated) return false;
+  if (io) {
+    io.to(String(existing.callerId)).to(String(existing.receiverId)).emit(CALL_SOCKET_EVENTS.CALL_ENDED, {
+      callId: id,
+      status: finalStatus,
+      reason,
+      endedByType: CALL_END_ACTOR_TYPE.ADMIN,
+      duration,
+    });
+  }
+  emitAdminCallLifecycleEvent("admin:call:ended", {
+    callId: id,
+    kind: "direct",
+    status: finalStatus,
     reason,
+    endedByType: CALL_END_ACTOR_TYPE.ADMIN,
+    duration,
   });
   return true;
 };
@@ -338,7 +408,11 @@ const transitionCallState = (call, nextState) => {
   return false;
 };
 
-async function finishCall(io, callId, { status, endedBy = null, reason = "" }) {
+async function finishCall(
+  io,
+  callId,
+  { status, endedBy = null, endedByType = CALL_END_ACTOR_TYPE.USER, reason = "" },
+) {
   const call = calls.get(callId);
   if (!call) return;
 
@@ -363,6 +437,10 @@ async function finishCall(io, callId, { status, endedBy = null, reason = "" }) {
     clearTimeout(call.timer);
     call.timer = null;
   }
+  if (call.reconnectGraceTimer) {
+    clearTimeout(call.reconnectGraceTimer);
+    call.reconnectGraceTimer = null;
+  }
 
   calls.delete(callId);
   userCall.delete(call.callerId);
@@ -385,6 +463,12 @@ async function finishCall(io, callId, { status, endedBy = null, reason = "" }) {
       : CALL_STATUS.CANCELLED;
   }
 
+  const actorType = Object.values(CALL_END_ACTOR_TYPE).includes(endedByType)
+    ? endedByType
+    : endedBy
+      ? CALL_END_ACTOR_TYPE.USER
+      : CALL_END_ACTOR_TYPE.SYSTEM;
+
   const payload = {
     callId,
     status: finalStatus,
@@ -394,10 +478,11 @@ async function finishCall(io, callId, { status, endedBy = null, reason = "" }) {
     holdDuration,
     stateVersion: call.stateVersion,
     endedBy: endedBy ? String(endedBy) : null,
+    endedByType: actorType,
   };
 
   console.log(
-    `[call:audit] action=call_ended callId=${callId} finalStatus=${finalStatus} reason=${reason || "none"} duration=${totalDuration} activeDuration=${activeDuration} holdDuration=${holdDuration} endedBy=${endedBy || "system"}`,
+    `[call:audit] action=call_ended callId=${callId} finalStatus=${finalStatus} reason=${reason || "none"} duration=${totalDuration} activeDuration=${activeDuration} holdDuration=${holdDuration} endedBy=${endedBy || actorType}`,
   );
 
   call.heldBy = null;
@@ -408,28 +493,44 @@ async function finishCall(io, callId, { status, endedBy = null, reason = "" }) {
   io.to(String(call.receiverId)).emit(CALL_SOCKET_EVENTS.CALL_ENDED, payload);
 
   try {
-    await createCallRecord({
+    await finalizeDirectCallRecord({
       callId: call.callId,
       callerId: call.callerId,
       receiverId: call.receiverId,
       type: call.type,
       status: finalStatus,
       startedAt: call.startedAt,
-      answeredAt: call.answeredAt || undefined,
+      answeredAt: call.answeredAt || null,
       endedAt,
       duration: totalDuration,
       activeDuration,
       holdDuration,
       holdCycles: call.holdCycles || 0,
-      holdOwnerId: call.holdOwnerId || undefined,
-      holdStartedAt: call.holdStartedAt || undefined,
+      holdOwnerId: call.holdOwnerId || null,
+      holdStartedAt: call.holdStartedAt || null,
       holdStateVersion: call.holdStateVersion || 0,
-      endedBy: endedBy || undefined,
-      endReason: reason || undefined,
+      endedBy: endedBy || null,
+      endedByType: actorType,
+      endReason: reason || "",
     });
   } catch (err) {
     console.error("[call] history save failed:", err?.message || err);
   }
+
+  emitAdminCallLifecycleEvent(
+    finalStatus === CALL_STATUS.REJECTED
+      ? "admin:call:rejected"
+      : "admin:call:ended",
+    {
+      callId: call.callId,
+      kind: "direct",
+      type: call.type,
+      status: finalStatus,
+      reason: reason || finalStatus,
+      duration: totalDuration,
+      endedByType: actorType,
+    },
+  );
 
   if (!call.answeredAt) {
     try {
@@ -542,10 +643,12 @@ export function registerCallHandlers(
           return reply({ ok: false, reason: "rate_limited" });
         }
 
-        const callee = await User.findById(to)
+        const participants = await User.find({ _id: { $in: [userId, to] } })
           .select("status fullName silenceUnknownCallers")
           .lean();
-        if (!callee || callee.status === "suspended") {
+        const caller = participants.find((u) => String(u._id) === String(userId));
+        const callee = participants.find((u) => String(u._id) === String(to));
+        if (!caller || caller.status !== "active" || !callee || callee.status !== "active") {
           return reply({ ok: false, reason: "not-allowed" });
         }
 
@@ -566,6 +669,11 @@ export function registerCallHandlers(
           if (!isSaved) {
             isSilenced = true;
           }
+        }
+
+        // Re-check caller lock right after awaits so concurrent glare cannot create two calls
+        if (isUserInCall(userId) || isBusy(userId)) {
+          return reply({ ok: false, reason: "busy" });
         }
 
         const isCalleeInCall = isUserInCall(to) || isBusy(to);
@@ -600,6 +708,8 @@ export function registerCallHandlers(
         }
 
         const callId = crypto.randomUUID();
+        const startedAt = new Date();
+        const runtimeRingTimeoutMs = getCallRuntimeConfig().ringTimeoutMs || RING_TIMEOUT_MS;
         const call = {
           callId,
           callerId: userId,
@@ -609,9 +719,12 @@ export function registerCallHandlers(
           stateVersion: 1,
           callerSocketId: socket.id,
           receiverSocketId: null,
-          startedAt: new Date(),
+          startedAt,
           answeredAt: null,
+          lastHeartbeatAt: startedAt,
           timer: null,
+          reconnectGraceTimer: null,
+          disconnectedUserId: null,
           isWaiting: isWaitingCall,
           heldBy: null,
           holdOwnerId: null,
@@ -627,15 +740,42 @@ export function registerCallHandlers(
         call.timer = setTimeout(() => {
           finishCall(io, callId, {
             status: CALL_STATUS.MISSED,
+            endedByType: CALL_END_ACTOR_TYPE.SYSTEM,
             reason: "no-answer",
           });
-        }, RING_TIMEOUT_MS);
+        }, runtimeRingTimeoutMs);
 
         calls.set(callId, call);
         userCall.set(userId, callId);
         if (!isWaitingCall) {
           userCall.set(to, callId);
         }
+
+        try {
+          await persistDirectCallInitiated({
+            callId,
+            callerId: userId,
+            receiverId: to,
+            type,
+            status: CALL_LIVE_STATUS.RINGING,
+            startedAt,
+            reason: isWaitingCall ? "waiting-invite" : "invite-sent",
+          });
+        } catch (err) {
+          console.error("[call] persist init failed:", err?.message || err);
+        }
+
+        emitAdminCallLifecycleEvent("admin:call:created", {
+          callId,
+          kind: "direct",
+          type,
+          status: CALL_LIVE_STATUS.RINGING,
+        });
+        emitAdminCallLifecycleEvent("admin:call:ringing", {
+          callId,
+          kind: "direct",
+          type,
+        });
 
         console.log(
           `[call:audit] action=call_initiated callId=${callId} callerId=${userId} receiverId=${to} type=${type} isWaiting=${isWaitingCall}`,
@@ -728,10 +868,30 @@ export function registerCallHandlers(
       call.isWaiting = false;
       userCall.set(userId, callId);
       call.receiverSocketId = socket.id;
+      call.lastHeartbeatAt = new Date();
 
       console.log(
         `[call:audit] action=call_accepted callId=${callId} userId=${userId}`,
       );
+
+      transitionDirectCallRecord({
+        callId,
+        expectedStatuses: [CALL_LIVE_STATUS.INITIATED, CALL_LIVE_STATUS.RINGING],
+        nextStatus: CALL_LIVE_STATUS.ACCEPTED,
+        actorId: userId,
+        actorType: CALL_END_ACTOR_TYPE.USER,
+        reason: "accepted",
+        patch: { answeredAt: call.answeredAt || new Date() },
+      }).catch((err) =>
+        console.error("[call] accept persist failed:", err?.message || err),
+      );
+
+      emitAdminCallLifecycleEvent("admin:call:accepted", {
+        callId,
+        kind: "direct",
+        type: call.type,
+        status: CALL_LIVE_STATUS.ACCEPTED,
+      });
 
       socket.to(userId).emit(CALL_SOCKET_EVENTS.CALL_ANSWERED_ELSEWHERE, {
         callId,
@@ -790,8 +950,16 @@ export function registerCallHandlers(
 
   socket.on(
     CALL_SOCKET_EVENTS.CALL_HOLD,
-    safeHandler(CALL_SOCKET_EVENTS.CALL_HOLD, (payload, ack) => {
+    safeHandler(CALL_SOCKET_EVENTS.CALL_HOLD, async (payload, ack) => {
       const reply = typeof ack === "function" ? ack : () => {};
+      const platformSettings = await getPlatformSettings().catch(() => null);
+      if (platformSettings?.callsEnabled === false) {
+        return reply({
+          ok: false,
+          code: "CALLING_DISABLED",
+          reason: "calls-disabled",
+        });
+      }
       const callId = payload?.callId;
 
       if (
@@ -910,8 +1078,16 @@ export function registerCallHandlers(
 
   socket.on(
     CALL_SOCKET_EVENTS.CALL_RESUME,
-    safeHandler(CALL_SOCKET_EVENTS.CALL_RESUME, (payload, ack) => {
+    safeHandler(CALL_SOCKET_EVENTS.CALL_RESUME, async (payload, ack) => {
       const reply = typeof ack === "function" ? ack : () => {};
+      const platformSettings = await getPlatformSettings().catch(() => null);
+      if (platformSettings?.callsEnabled === false) {
+        return reply({
+          ok: false,
+          code: "CALLING_DISABLED",
+          reason: "calls-disabled",
+        });
+      }
       const callId = payload?.callId;
 
       if (
@@ -1092,8 +1268,17 @@ export function registerCallHandlers(
 
   socket.on(
     CALL_SOCKET_EVENTS.CALL_RECONNECT,
-    safeHandler(CALL_SOCKET_EVENTS.CALL_RECONNECT, (payload, ack) => {
+    safeHandler(CALL_SOCKET_EVENTS.CALL_RECONNECT, async (payload, ack) => {
       const reply = typeof ack === "function" ? ack : () => {};
+      const platformSettings = await getPlatformSettings().catch(() => null);
+      if (platformSettings?.callsEnabled === false) {
+        return reply({
+          ok: false,
+          code: "CALLING_DISABLED",
+          reason: "calls-disabled",
+        });
+      }
+
       const callId = payload?.callId;
 
       if (
@@ -1110,12 +1295,150 @@ export function registerCallHandlers(
         return reply({ ok: false, reason: "invalid" });
       }
 
-      const call = getCallFor(callId, "reconnect");
+      let call = getCallFor(callId, "reconnect");
+      // Allow rebinding newly reconnected socket during transient disconnect grace window
+      if (!call) {
+        const candidate = calls.get(String(callId));
+        if (
+          candidate &&
+          candidate.disconnectedUserId === userId &&
+          candidate.state === CALL_LIFECYCLE_STATE.RECONNECTING &&
+          (candidate.callerId === userId || candidate.receiverId === userId)
+        ) {
+          call = candidate;
+          if (candidate.callerId === userId) {
+            candidate.callerSocketId = socket.id;
+          } else {
+            candidate.receiverSocketId = socket.id;
+          }
+        }
+      }
       if (!call) return reply({ ok: false, reason: "not-found" });
+
+      if (call.reconnectGraceTimer) {
+        clearTimeout(call.reconnectGraceTimer);
+        call.reconnectGraceTimer = null;
+      }
+      call.disconnectedUserId = null;
+      call.lastHeartbeatAt = new Date();
+
+      const wasReconnecting = call.state === CALL_LIFECYCLE_STATE.RECONNECTING;
+      if (wasReconnecting) {
+        transitionCallState(call, CALL_LIFECYCLE_STATE.ACTIVE);
+        transitionDirectCallRecord({
+          callId,
+          expectedStatuses: [CALL_LIVE_STATUS.RECONNECTING],
+          nextStatus: CALL_LIVE_STATUS.ACCEPTED,
+          actorId: userId,
+          actorType: CALL_END_ACTOR_TYPE.USER,
+          reason: "reconnected",
+        }).catch(() => {});
+        io.to(String(call.callerId))
+          .to(String(call.receiverId))
+          .emit(CALL_SOCKET_EVENTS.CALL_RECONNECTED, { callId, userId });
+      } else {
+        transitionDirectCallRecord({
+          callId,
+          expectedStatuses: [CALL_LIVE_STATUS.ACCEPTED],
+          nextStatus: CALL_LIVE_STATUS.RECONNECTING,
+          actorId: userId,
+          actorType: CALL_END_ACTOR_TYPE.USER,
+          reason: "ice-restart",
+        }).catch(() => {});
+      }
 
       const destination = getPeerDestination(call);
       io.to(destination).emit(CALL_SOCKET_EVENTS.CALL_RECONNECT, { callId });
       reply({ ok: true });
+    }),
+  );
+
+  socket.on(
+    CALL_SOCKET_EVENTS.CALL_HEARTBEAT,
+    safeHandler(CALL_SOCKET_EVENTS.CALL_HEARTBEAT, async (payload, ack) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+      const callId = payload?.callId;
+
+      if (
+        !socketLimiter.consume(
+          userId,
+          CALL_SOCKET_EVENTS.CALL_HEARTBEAT,
+          SOCKET_RATE_LIMITS.CALL_HEARTBEAT,
+        )
+      ) {
+        return reply({ ok: false, reason: "rate_limited" });
+      }
+
+      if (!isValidCallId(callId)) return reply({ ok: false, reason: "invalid" });
+      const call = calls.get(String(callId));
+      if (!call || (call.callerId !== userId && call.receiverId !== userId)) {
+        return reply({ ok: false, reason: "not-found" });
+      }
+
+      const platformSettings = await getPlatformSettings().catch(() => null);
+      if (platformSettings?.callsEnabled === false) {
+        return reply({ ok: false, code: "CALLING_DISABLED", reason: "calls-disabled" });
+      }
+
+      call.lastHeartbeatAt = new Date();
+      if (call.state === CALL_LIFECYCLE_STATE.RECONNECTING && call.disconnectedUserId === userId) {
+        if (call.callerId === userId) call.callerSocketId = socket.id;
+        else call.receiverSocketId = socket.id;
+        if (call.reconnectGraceTimer) {
+          clearTimeout(call.reconnectGraceTimer);
+          call.reconnectGraceTimer = null;
+        }
+        call.disconnectedUserId = null;
+        transitionCallState(call, CALL_LIFECYCLE_STATE.ACTIVE);
+        transitionDirectCallRecord({
+          callId,
+          expectedStatuses: [CALL_LIVE_STATUS.RECONNECTING],
+          nextStatus: CALL_LIVE_STATUS.ACCEPTED,
+          actorId: userId,
+          actorType: CALL_END_ACTOR_TYPE.USER,
+          reason: "heartbeat-recovered",
+        }).catch(() => {});
+        io.to(String(call.callerId))
+          .to(String(call.receiverId))
+          .emit(CALL_SOCKET_EVENTS.CALL_RECONNECTED, { callId, userId });
+      } else {
+        touchCallHeartbeat(callId, "direct").catch(() => {});
+      }
+
+      reply({ ok: true, serverTime: Date.now() });
+    }),
+  );
+
+  socket.on(
+    CALL_SOCKET_EVENTS.CALL_QUALITY_STATS,
+    safeHandler(CALL_SOCKET_EVENTS.CALL_QUALITY_STATS, async (payload, ack) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+      const { callId, ...metrics } = payload || {};
+
+      if (
+        !socketLimiter.consume(
+          userId,
+          CALL_SOCKET_EVENTS.CALL_QUALITY_STATS,
+          SOCKET_RATE_LIMITS.CALL_QUALITY_STATS,
+        )
+      ) {
+        return reply({ ok: false, reason: "rate_limited" });
+      }
+
+      if (!isValidCallId(callId)) return reply({ ok: false, reason: "invalid" });
+      const call = getCallFor(callId, "quality-stats");
+      if (!call) return reply({ ok: false, reason: "not-found" });
+
+      const result = await recordCallQualityTelemetry({
+        callId,
+        userId,
+        kind: "direct",
+        payload: metrics,
+      });
+      if (!result.ok) {
+        return reply({ ok: false, reason: result.reason || "rejected" });
+      }
+      reply({ ok: true, qualitySummary: result.qualitySummary });
     }),
   );
 
@@ -1483,7 +1806,7 @@ export function registerCallHandlers(
 
   socket.on(
     "disconnect",
-    safeHandler("call:disconnect", async () => {
+    safeHandler("call:disconnect", async (disconnectReason) => {
       socketLimiter.reset(userId);
       const callId = userCall.get(userId);
       const call = callId && calls.get(callId);
@@ -1493,10 +1816,53 @@ export function registerCallHandlers(
         call.callerSocketId === socket.id ||
         call.receiverSocketId === socket.id;
 
+      const isTransientTransportDrop =
+        disconnectReason === "transport close" ||
+        disconnectReason === "transport error" ||
+        disconnectReason === "ping timeout";
+
+      const isActiveCall =
+        Boolean(call.answeredAt) &&
+        call.state !== CALL_LIFECYCLE_STATE.RINGING;
+
+      if (isCallSocket && isActiveCall && isTransientTransportDrop) {
+        if (transitionCallState(call, CALL_LIFECYCLE_STATE.RECONNECTING)) {
+          call.disconnectedUserId = userId;
+          const graceMs = getCallRuntimeConfig().reconnectGraceMs;
+          transitionDirectCallRecord({
+            callId,
+            expectedStatuses: [CALL_LIVE_STATUS.ACCEPTED],
+            nextStatus: CALL_LIVE_STATUS.RECONNECTING,
+            actorId: userId,
+            actorType: CALL_END_ACTOR_TYPE.SYSTEM,
+            reason: `transport-drop:${String(disconnectReason || "unknown")}`,
+          }).catch(() => {});
+
+          const destination = getPeerDestination(call);
+          io.to(destination).emit(CALL_SOCKET_EVENTS.CALL_RECONNECTING, {
+            callId,
+            userId,
+            graceMs,
+          });
+
+          if (call.reconnectGraceTimer) clearTimeout(call.reconnectGraceTimer);
+          call.reconnectGraceTimer = setTimeout(() => {
+            finishCall(io, callId, {
+              status: CALL_STATUS.FAILED,
+              endedBy: userId,
+              endedByType: CALL_END_ACTOR_TYPE.SYSTEM,
+              reason: "network-timeout",
+            });
+          }, graceMs);
+        }
+        return;
+      }
+
       if (isCallSocket) {
         finishCall(io, callId, {
           status: "ended",
           endedBy: userId,
+          endedByType: CALL_END_ACTOR_TYPE.USER,
           reason: "disconnected",
         });
       } else if (
@@ -1512,6 +1878,7 @@ export function registerCallHandlers(
             finishCall(io, callId, {
               status: CALL_STATUS.MISSED,
               endedBy: userId,
+              endedByType: CALL_END_ACTOR_TYPE.USER,
               reason: "callee-disconnected",
             });
           }

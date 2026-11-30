@@ -147,6 +147,8 @@ export const createGroupWithMembers = async ({
 };
 
 export const addMembersToGroup = async ({ group, me, rawMemberIds }) => {
+  const { assertGroupGovernanceAllows } = await import("./group.service.js");
+  assertGroupGovernanceAllows(group, "add_member", me);
   const meId = String(me);
   const existing = new Set(group.members.map((m) => sid(m.userId)));
   const newIds = parseIds(rawMemberIds).filter(
@@ -297,6 +299,8 @@ export const removeMemberFromGroup = async ({ group, me, targetId }) => {
 };
 
 export const changeMemberRole = async ({ group, me, targetId, role }) => {
+  const { assertGroupGovernanceAllows } = await import("./group.service.js");
+  assertGroupGovernanceAllows(group, "change_role", me);
   const meId = String(me);
   const tId = String(targetId);
 

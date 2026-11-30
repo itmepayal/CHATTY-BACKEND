@@ -2,155 +2,179 @@ import { z } from "zod";
 import { StatusCodes } from "http-status-codes";
 import asyncHandler from "../../../middlewares/asyncHandler.middleware.js";
 import ApiResponse from "../../../shared/responses/api-response.js";
-import ApiError from "../../../shared/errors/api-error.js";
-import Notification from "../../notifications/models/notification.model.js";
-import User from "../../users/models/users.model.js";
-import AdminAuditLog from "../audit/models/admin-audit-log.model.js";
-import * as notificationService from "../../notifications/services/notification.service.js";
-import { recordAuditLog } from "../audit/services/admin-audit.service.js";
-import { isValidObjectId } from "../../../shared/utils/object-id.util.js";
+import {
+  BROADCAST_PRIORITIES,
+  BROADCAST_SCOPES,
+  BROADCAST_TYPES,
+} from "../../notifications/models/notification-broadcast.model.js";
+import * as adminNotificationsService from "./admin-notifications.service.js";
 
 export const broadcastNotificationSchema = z.object({
   title: z.string().trim().min(2).max(120),
   body: z.string().trim().min(2).max(600),
-  type: z.enum(["system_announcement", "system_maintenance"]).default("system_announcement"),
-  priority: z.enum(["normal", "high", "critical"]).default("high"),
-  targetScope: z.enum(["all_active", "admins_only", "specific_users"]).default("all_active"),
+  type: z.enum(BROADCAST_TYPES).default("system_announcement"),
+  priority: z.enum(BROADCAST_PRIORITIES).default("high"),
+  targetScope: z.enum(BROADCAST_SCOPES).default("all_active"),
   userIds: z.array(z.string()).max(200).optional(),
+  groupIds: z.array(z.string()).max(100).optional(),
+  scheduledFor: z.string().datetime().optional().nullable(),
+  timezone: z.string().trim().max(80).optional(),
+  idempotencyKey: z.string().trim().max(128).optional().nullable(),
+});
+
+export const updateScheduledBroadcastSchema = z.object({
+  title: z.string().trim().min(2).max(120).optional(),
+  body: z.string().trim().min(2).max(600).optional(),
+  type: z.enum(BROADCAST_TYPES).optional(),
+  priority: z.enum(BROADCAST_PRIORITIES).optional(),
+  scheduledFor: z.string().datetime().optional(),
+  timezone: z.string().trim().max(80).optional(),
+});
+
+export const cancelBroadcastSchema = z.object({
+  reason: z.string().trim().min(2).max(300).optional(),
+});
+
+export const updateNotificationPolicySchema = z.object({
+  maxBatchRecipients: z.coerce.number().int().min(50).max(10000).optional(),
+  maxRetryAttempts: z.coerce.number().int().min(1).max(10).optional(),
+  allowScheduledBroadcasts: z.boolean().optional(),
+  criticalBypassQuietHours: z.boolean().optional(),
+  requireConfirmAboveRecipients: z.coerce.number().int().min(1).max(5000).optional(),
+  reason: z.string().trim().min(2).max(300).optional(),
 });
 
 export const getNotificationAnalytics = asyncHandler(async (req, res) => {
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
-  const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
-
-  const [
-    totalInApp,
-    unreadCount,
-    readCount,
-    sent24h,
-    byCategory,
-    recentBroadcasts,
-    broadcastTotal,
-  ] = await Promise.all([
-    Notification.countDocuments({}),
-    Notification.countDocuments({ isRead: false }),
-    Notification.countDocuments({ isRead: true }),
-    Notification.countDocuments({ createdAt: { $gte: last24h } }),
-    Notification.aggregate([{ $group: { _id: "$category", count: { $sum: 1 } } }]),
-    AdminAuditLog.find({ action: "notification.broadcast" })
-      .sort({ createdAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(limit)
-      .lean(),
-    AdminAuditLog.countDocuments({ action: "notification.broadcast" }),
-  ]);
-
+  const overview = await adminNotificationsService.getNotificationControlCenterOverview(
+    req.query,
+  );
   return new ApiResponse(
     StatusCodes.OK,
-    {
-      summary: {
-        totalInApp,
-        readCount,
-        unreadCount,
-        readRatePercent:
-          totalInApp > 0 ? Number(((readCount / totalInApp) * 100).toFixed(1)) : 0,
-        sent24h,
-        byCategory: Object.fromEntries(byCategory.map((c) => [c._id, c.count])),
-        // Web push delivery telemetry is not tracked by Chatty backend
-        pushDeliveryCount: null,
-        pushFailureCount: null,
-      },
-      dataAvailability: {
-        inAppTracked: true,
-        webPushDeliveryTracked: false,
-        note: "Metrics reflect persisted in-app notifications; browser Web Push delivery receipts are not tracked.",
-      },
-      broadcasts: {
-        items: recentBroadcasts.map((b) => ({ ...b, id: String(b._id) })),
-        pagination: {
-          page,
-          limit,
-          total: broadcastTotal,
-          totalPages: Math.max(1, Math.ceil(broadcastTotal / limit)),
-        },
-      },
-    },
+    overview,
     "Notification analytics fetched.",
   ).send(res);
 });
 
 export const broadcastSystemNotification = asyncHandler(async (req, res) => {
-  const { title, body, type, priority, targetScope, userIds = [] } = req.body;
-
-  let recipients = [];
-  if (targetScope === "specific_users") {
-    const validIds = userIds.filter(isValidObjectId);
-    if (validIds.length === 0) {
-      throw new ApiError(StatusCodes.BAD_REQUEST, "Provide at least one valid target user ID.");
-    }
-    recipients = validIds;
-  } else if (targetScope === "admins_only") {
-    const admins = await User.find({
-      status: "active",
-      $or: [{ role: "admin" }, { adminRole: { $ne: null } }],
-    })
-      .select("_id")
-      .limit(500)
-      .lean();
-    recipients = admins.map((u) => String(u._id));
-  } else {
-    // Bounded batched fan-out up to 2000 active users
-    const activeUsers = await User.find({ status: "active" })
-      .select("_id")
-      .limit(2000)
-      .lean();
-    recipients = activeUsers.map((u) => String(u._id));
-  }
-
-  let delivered = 0;
-  const BATCH_SIZE = 50;
-  for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
-    const batch = recipients.slice(i, i + BATCH_SIZE);
-    const settled = await Promise.allSettled(
-      batch.map((recipientId) =>
-        notificationService.dispatchNotification({
-          recipientId,
-          senderId: req.user._id || req.user.id,
-          category: "system",
-          type,
-          title,
-          body,
-          priority,
-          data: { broadcast: true, targetScope },
-        }),
-      ),
-    );
-    delivered += settled.filter((r) => r.status === "fulfilled").length;
-  }
-
-  await recordAuditLog({
+  const result = await adminNotificationsService.createOrScheduleBroadcast({
+    payload: req.body,
+    actor: req.user,
     req,
-    action: "notification.broadcast",
-    targetType: "notification",
-    targetId: targetScope,
-    reason: title,
-    metadata: {
-      type,
-      priority,
-      targetScope,
-      recipientCount: recipients.length,
-      deliveredCount: delivered,
-    },
   });
 
+  const message = result.scheduled
+    ? `System broadcast scheduled for ${result.recipientCount} estimated recipients.`
+    : `System broadcast dispatched to ${result.dispatchedCount} users.`;
+
   return new ApiResponse(
-    StatusCodes.CREATED,
-    {
-      targetScope,
-      recipientCount: recipients.length,
-      dispatchedCount: delivered,
-    },
-    `System broadcast dispatched to ${delivered} users.`,
+    result.idempotentReplay ? StatusCodes.OK : StatusCodes.CREATED,
+    result,
+    message,
+  ).send(res);
+});
+
+export const getBroadcastDetails = asyncHandler(async (req, res) => {
+  const result = await adminNotificationsService.getBroadcastDetails({
+    broadcastId: req.params.broadcastId,
+    query: req.query,
+  });
+  return new ApiResponse(
+    StatusCodes.OK,
+    result,
+    "Broadcast details fetched.",
+  ).send(res);
+});
+
+export const updateScheduledBroadcast = asyncHandler(async (req, res) => {
+  const updated = await adminNotificationsService.updateScheduledBroadcast({
+    broadcastId: req.params.broadcastId,
+    patch: req.body,
+    actor: req.user,
+    req,
+  });
+  return new ApiResponse(
+    StatusCodes.OK,
+    { broadcast: updated },
+    "Scheduled broadcast updated.",
+  ).send(res);
+});
+
+export const cancelBroadcast = asyncHandler(async (req, res) => {
+  const updated = await adminNotificationsService.cancelBroadcast({
+    broadcastId: req.params.broadcastId,
+    reason: req.body?.reason,
+    actor: req.user,
+    req,
+  });
+  return new ApiResponse(
+    StatusCodes.OK,
+    { broadcast: updated },
+    "Broadcast cancelled.",
+  ).send(res);
+});
+
+export const listDeliveryLogs = asyncHandler(async (req, res) => {
+  const result = await adminNotificationsService.listDeliveryLogs(req.query);
+  return new ApiResponse(
+    StatusCodes.OK,
+    result,
+    "Notification delivery logs fetched.",
+  ).send(res);
+});
+
+export const retryDeliveryLog = asyncHandler(async (req, res) => {
+  const updated = await adminNotificationsService.retryDeliveryLog({
+    logId: req.params.logId,
+    actor: req.user,
+    req,
+  });
+  return new ApiResponse(
+    StatusCodes.OK,
+    { delivery: updated },
+    "Delivery retry processed.",
+  ).send(res);
+});
+
+export const retryFailedForBroadcast = asyncHandler(async (req, res) => {
+  const result = await adminNotificationsService.retryFailedForBroadcast({
+    broadcastId: req.params.broadcastId,
+    actor: req.user,
+    req,
+  });
+  return new ApiResponse(
+    StatusCodes.OK,
+    result,
+    `Retried ${result.retried} failed deliveries (${result.succeeded} succeeded).`,
+  ).send(res);
+});
+
+export const previewAudienceTargets = asyncHandler(async (req, res) => {
+  const result = await adminNotificationsService.previewAudienceTargets(req.query);
+  return new ApiResponse(
+    StatusCodes.OK,
+    result,
+    "Audience preview computed.",
+  ).send(res);
+});
+
+export const updateNotificationPolicy = asyncHandler(async (req, res) => {
+  const policy = await adminNotificationsService.updateNotificationPolicy({
+    patch: req.body,
+    actor: req.user,
+    req,
+  });
+  return new ApiResponse(
+    StatusCodes.OK,
+    { policy },
+    "Notification policy updated.",
+  ).send(res);
+});
+
+export const listNotificationAuditLogs = asyncHandler(async (req, res) => {
+  const result = await adminNotificationsService.listNotificationAuditLogs(req.query);
+  return new ApiResponse(
+    StatusCodes.OK,
+    result,
+    "Notification audit logs fetched.",
   ).send(res);
 });

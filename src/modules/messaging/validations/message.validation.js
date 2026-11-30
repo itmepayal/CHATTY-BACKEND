@@ -101,7 +101,9 @@ export const reportUserSchema = z
     reason: z
       .string({ required_error: "Reason is required." })
       .min(1, "Reason is required."),
-    description: z.string().optional(),
+    details: z.string().trim().max(500).optional(),
+    description: z.string().trim().max(500).optional(),
+    messageId: z.string().trim().optional(),
   })
   .passthrough();
 

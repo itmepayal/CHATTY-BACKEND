@@ -8,6 +8,7 @@ import { getPlatformSettings } from "../../admin/settings/settings.service.js";
 import { MAX_GROUP_MEMBERS } from "../constants/index.js";
 import { joinGroupRoom, emitToUser } from "../helpers/group.socket.helpers.js";
 import { GROUP_SOCKET_EVENTS } from "../constants/group-events.constants.js";
+import { assertGroupGovernanceAllows } from "./group.service.js";
 
 export const createGroupInvite = async (groupId, inviterId, inviteeId) => {
   const gId = String(groupId);
@@ -18,6 +19,7 @@ export const createGroupInvite = async (groupId, inviterId, inviteeId) => {
   if (!group) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Group not found.");
   }
+  assertGroupGovernanceAllows(group, "invite", invId);
 
   const isMember = group.members.some((m) => String(m.userId) === invId);
   if (!isMember) {

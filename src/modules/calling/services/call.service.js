@@ -3,7 +3,11 @@ import * as callRepository from "../repositories/call.repository.js";
 import * as userRepository from "../../users/repositories/user.repository.js";
 import * as contactRepository from "../../contacts/repositories/contact.repository.js";
 import { canViewSync } from "../../privacy/services/privacy-visibility.service.js";
-import { CALL_LIMITS, CALL_SOCKET_EVENTS } from "../constants/call.constants.js";
+import {
+  CALL_LIMITS,
+  CALL_SOCKET_EVENTS,
+  getCallRuntimeConfig,
+} from "../constants/call.constants.js";
 import { io } from "../../../infrastructure/socket/socket.js";
 
 export const formatCallRecord = (
@@ -242,7 +246,8 @@ export const clearUserCallHistory = async (userId) => {
 
 /**
  * Returns dynamic, secure STUN & TURN server configurations for WebRTC peer connections.
- * In production, generates time-limited HMAC credentials if TURN_SECRET is configured.
+ * Generates time-limited HMAC credentials if TURN_SECRET is configured.
+ * Never reads VITE_* client env vars and never exposes raw secrets.
  */
 export const getIceServersConfig = (userId = null) => {
   const servers = [
@@ -250,24 +255,32 @@ export const getIceServersConfig = (userId = null) => {
     { urls: ["stun:stun.cloudflare.com:3478"] },
   ];
 
-  const turnUrl = process.env.TURN_URL || process.env.VITE_TURN_URL;
-  const turnSecret = process.env.TURN_SECRET;
-  const turnUser = process.env.TURN_USER || process.env.VITE_TURN_USER;
-  const turnPass = process.env.TURN_PASS || process.env.VITE_TURN_PASS;
+  const turnUrl = String(process.env.TURN_URL || "").trim();
+  const turnSecret = String(process.env.TURN_SECRET || "").trim();
+  const turnUser = String(
+    process.env.TURN_USERNAME || process.env.TURN_USER || "",
+  ).trim();
+  const turnPass = String(
+    process.env.TURN_CREDENTIAL || process.env.TURN_PASS || "",
+  ).trim();
+  const ttlSec = getCallRuntimeConfig().turnCredentialTtlSeconds;
 
+  const urls = turnUrl
+    .split(",")
+    .map((u) => u.trim())
+    .filter(Boolean);
+  const turnConfigured = urls.length > 0;
   let turnOperational = false;
   let turnWarning = null;
 
-  if (turnUrl) {
+  if (turnConfigured) {
     if (turnSecret) {
-      // Ephemeral coturn HMAC credentials (valid for 24 hours)
-      const expiry = Math.floor(Date.now() / 1000) + 24 * 3600;
+      const expiry = Math.floor(Date.now() / 1000) + ttlSec;
       const username = `${expiry}:${userId || "chatty"}`;
       const hmac = crypto.createHmac("sha1", turnSecret);
       hmac.update(username);
       const credential = hmac.digest("base64");
 
-      const urls = turnUrl.split(",").map((u) => u.trim());
       servers.push({
         urls,
         username,
@@ -275,7 +288,6 @@ export const getIceServersConfig = (userId = null) => {
       });
       turnOperational = true;
     } else if (turnUser && turnPass) {
-      const urls = turnUrl.split(",").map((u) => u.trim());
       servers.push({
         urls,
         username: turnUser,
@@ -284,14 +296,19 @@ export const getIceServersConfig = (userId = null) => {
       turnOperational = true;
     } else {
       turnWarning =
-        "TURN_URL is configured, but TURN_SECRET is missing. Relay support is disabled for security.";
+        "TURN_URL is configured, but TURN_SECRET or TURN credentials are missing. Relay support is disabled for security.";
       console.warn(`[call:security] ${turnWarning}`);
     }
+  } else {
+    turnWarning =
+      "TURN is not configured. Calls may fail for users behind restrictive NAT or firewalls.";
   }
 
   return {
     iceServers: servers,
+    turnConfigured,
     turnOperational,
+    credentialTtlSec: ttlSec,
     warning: turnWarning,
   };
 };

@@ -190,3 +190,74 @@ export const validateChatbotBody = (req, _res, next) => {
 
   next();
 };
+
+const STYLE_ALIAS_MAP = {
+  "digital-art": "digital-art",
+  digital_art: "digital-art",
+  "minimalist-vector": "minimalist-vector",
+  vector: "minimalist-vector",
+  "3d-render": "3d-render",
+  "3d": "3d-render",
+  "anime-manga": "anime-manga",
+  anime: "anime-manga",
+  photorealistic: "photorealistic",
+  photo: "photorealistic",
+  cinematic: "cinematic",
+  fantasy: "fantasy",
+  cyberpunk: "cyberpunk",
+  watercolor: "watercolor",
+  "pixel-art": "pixel-art",
+  pixel: "pixel-art",
+};
+
+const ALLOWED_ASPECT_RATIOS = new Set(["1:1", "16:9", "4:3", "3:4", "9:16", "21:9"]);
+const ALLOWED_QUALITIES = new Set(["fast", "balanced", "high"]);
+
+export const validateGenerateImageBody = (req, _res, next) => {
+  const rawPrompt = req.body?.prompt;
+  if (typeof rawPrompt !== "string" || !rawPrompt.trim()) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Prompt is required and cannot be empty.",
+    );
+  }
+  const prompt = rawPrompt.trim();
+  if (prompt.length > 2000) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Prompt must be 2000 characters or fewer.",
+    );
+  }
+
+  const rawStyle = String(req.body?.style || "digital-art").trim().toLowerCase();
+  const normalizedStyle = STYLE_ALIAS_MAP[rawStyle];
+  if (!normalizedStyle) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Invalid style. Allowed values: digital-art, minimalist-vector, 3d-render, anime-manga, photorealistic, cinematic, fantasy, cyberpunk, watercolor, pixel-art.",
+    );
+  }
+
+  const aspectRatio = String(req.body?.aspectRatio || "1:1").trim();
+  if (!ALLOWED_ASPECT_RATIOS.has(aspectRatio)) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Invalid aspectRatio. Allowed values: 1:1, 16:9, 4:3, 3:4, 9:16, 21:9.",
+    );
+  }
+
+  const quality = String(req.body?.quality || "balanced").trim().toLowerCase();
+  if (!ALLOWED_QUALITIES.has(quality)) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Invalid quality preset. Allowed values: fast, balanced, high.",
+    );
+  }
+
+  req.body.prompt = prompt;
+  req.body.style = normalizedStyle;
+  req.body.aspectRatio = aspectRatio;
+  req.body.quality = quality;
+  req.body.forceRegenerate = Boolean(req.body?.forceRegenerate);
+  next();
+};

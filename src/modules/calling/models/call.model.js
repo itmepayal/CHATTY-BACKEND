@@ -1,5 +1,25 @@
 import mongoose from "mongoose";
-import { CALL_STATUS } from "../constants/call.constants.js";
+import {
+  CALL_ALL_STATUSES,
+  CALL_CONNECTION_TYPE,
+  CALL_END_ACTOR_TYPE,
+} from "../constants/call.constants.js";
+import { QualitySummarySchema } from "./quality-summary.schema.js";
+
+const CallTimelineEntrySchema = new mongoose.Schema(
+  {
+    state: { type: String, required: true, maxlength: 40 },
+    at: { type: Date, required: true, default: Date.now },
+    actorId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    actorType: {
+      type: String,
+      enum: Object.values(CALL_END_ACTOR_TYPE),
+      default: CALL_END_ACTOR_TYPE.SYSTEM,
+    },
+    reason: { type: String, default: "", maxlength: 120 },
+  },
+  { _id: false },
+);
 
 const CallSchema = mongoose.Schema(
   {
@@ -27,7 +47,7 @@ const CallSchema = mongoose.Schema(
     },
     status: {
       type: String,
-      enum: Object.values(CALL_STATUS),
+      enum: CALL_ALL_STATUSES,
       required: true,
       index: true,
     },
@@ -40,6 +60,19 @@ const CallSchema = mongoose.Schema(
     },
     endedAt: {
       type: Date,
+    },
+    lastHeartbeatAt: {
+      type: Date,
+      default: null,
+    },
+    reconnectingAt: {
+      type: Date,
+      default: null,
+    },
+    reconnectCount: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
     duration: {
       type: Number,
@@ -78,9 +111,27 @@ const CallSchema = mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
     },
+    endedByType: {
+      type: String,
+      enum: [...Object.values(CALL_END_ACTOR_TYPE), null],
+      default: null,
+    },
     endReason: {
       type: String,
       default: "",
+    },
+    connectionType: {
+      type: String,
+      enum: Object.values(CALL_CONNECTION_TYPE),
+      default: CALL_CONNECTION_TYPE.UNKNOWN,
+    },
+    qualitySummary: {
+      type: QualitySummarySchema,
+      default: null,
+    },
+    timeline: {
+      type: [CallTimelineEntrySchema],
+      default: undefined,
     },
     seen: {
       type: Boolean,
@@ -112,6 +163,12 @@ CallSchema.index({ callerId: 1, receiverId: 1, createdAt: -1 });
 CallSchema.index({ receiverId: 1, seen: 1 });
 CallSchema.index({ receiverId: 1, readBy: 1 });
 CallSchema.index({ deletedFor: 1 });
+CallSchema.index({ status: 1, startedAt: -1 });
+CallSchema.index({ type: 1, startedAt: -1 });
+CallSchema.index({ endReason: 1, startedAt: -1 });
+CallSchema.index({ callerId: 1, status: 1, startedAt: -1 });
+CallSchema.index({ receiverId: 1, status: 1, startedAt: -1 });
+CallSchema.index({ status: 1, lastHeartbeatAt: 1 });
 
 const Call = mongoose.model("Call", CallSchema);
 export { Call };

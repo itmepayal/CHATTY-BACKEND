@@ -322,6 +322,50 @@ router.post(
 
 // Groups
 router.get(
+  "/groups/summary",
+  requireAdminPermission(PERMISSIONS.GROUPS_READ),
+  groupsController.getGroupsSummary,
+);
+router.get(
+  "/groups/analytics",
+  requireAdminPermission([PERMISSIONS.GROUPS_READ, PERMISSIONS.ANALYTICS_READ]),
+  groupsController.getGroupsAnalytics,
+);
+router.get(
+  "/groups/export",
+  requireAdminPermission(PERMISSIONS.GROUPS_READ),
+  securityExportRateLimiter,
+  groupsController.exportGroupsCsv,
+);
+router.get(
+  "/groups/moderation",
+  requireAdminPermission([PERMISSIONS.GROUPS_READ, PERMISSIONS.REPORTS_READ]),
+  groupsController.getGroupModerationWorkspace,
+);
+router.patch(
+  "/groups/moderation/:reportId",
+  requireAdminPermission(PERMISSIONS.REPORTS_RESOLVE),
+  validate(groupsController.moderationUpdateSchema, "body"),
+  groupsController.updateGroupModerationReport,
+);
+router.get(
+  "/groups/security",
+  requireAdminPermission([PERMISSIONS.GROUPS_READ, PERMISSIONS.SECURITY_READ]),
+  groupsController.getGroupSecurityEvents,
+);
+router.get(
+  "/groups/audit",
+  requireAdminPermission([PERMISSIONS.GROUPS_READ, PERMISSIONS.AUDIT_READ]),
+  groupsController.getGroupAuditLogs,
+);
+router.post(
+  "/groups/bulk",
+  requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
+  adminSensitiveActionRateLimiter,
+  validate(groupsController.bulkGroupsSchema, "body"),
+  groupsController.bulkGroupsAction,
+);
+router.get(
   "/groups",
   requireAdminPermission(PERMISSIONS.GROUPS_READ),
   groupsController.listGroups,
@@ -331,6 +375,28 @@ router.get(
   requireAdminPermission(PERMISSIONS.GROUPS_READ),
   groupsController.getGroupDetails,
 );
+router.get(
+  "/groups/:groupId/security",
+  requireAdminPermission([PERMISSIONS.GROUPS_READ, PERMISSIONS.SECURITY_READ]),
+  groupsController.getGroupSecurityEvents,
+);
+router.get(
+  "/groups/:groupId/audit",
+  requireAdminPermission([PERMISSIONS.GROUPS_READ, PERMISSIONS.AUDIT_READ]),
+  groupsController.getGroupAuditLogs,
+);
+router.patch(
+  "/groups/:groupId/config",
+  requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
+  validate(groupsController.updateConfigSchema, "body"),
+  groupsController.updateGroupConfig,
+);
+router.post(
+  "/groups/:groupId/restrict",
+  requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
+  validate(groupsController.restrictGroupSchema, "body"),
+  groupsController.restrictGroup,
+);
 router.post(
   "/groups/:groupId/suspend",
   requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
@@ -338,14 +404,58 @@ router.post(
   groupsController.suspendGroup,
 );
 router.post(
+  "/groups/:groupId/restore",
+  requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
+  validate(groupsController.restoreGroupSchema, "body"),
+  groupsController.reactivateGroup,
+);
+router.post(
   "/groups/:groupId/reactivate",
   requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
   groupsController.reactivateGroup,
+);
+router.post(
+  "/groups/:groupId/archive",
+  requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
+  validate(groupsController.archiveGroupSchema, "body"),
+  groupsController.archiveGroup,
+);
+router.post(
+  "/groups/:groupId/members/:userId/remove",
+  requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
+  validate(groupsController.memberReasonSchema, "body"),
+  groupsController.removeMember,
+);
+router.post(
+  "/groups/:groupId/members/:userId/suspend",
+  requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
+  validate(groupsController.memberReasonSchema, "body"),
+  groupsController.suspendMember,
+);
+router.post(
+  "/groups/:groupId/members/:userId/restore",
+  requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
+  validate(groupsController.memberReasonSchema, "body"),
+  groupsController.restoreMember,
+);
+router.patch(
+  "/groups/:groupId/members/:userId/role",
+  requireAdminPermission(PERMISSIONS.GROUPS_MODERATE),
+  validate(groupsController.memberRoleSchema, "body"),
+  groupsController.changeMemberRole,
+);
+router.post(
+  "/groups/:groupId/transfer-ownership",
+  requireSuperAdmin,
+  requireRecentMfa,
+  validate(groupsController.transferOwnershipSchema, "body"),
+  groupsController.transferOwnership,
 );
 router.delete(
   "/groups/:groupId",
   requireAdminPermission(PERMISSIONS.GROUPS_DELETE),
   requireRecentMfa,
+  validate(groupsController.deleteGroupSchema, "body"),
   groupsController.deleteGroupByAdmin,
 );
 
@@ -372,10 +482,28 @@ router.patch(
   validate(moderationController.updateReportSchema, "body"),
   moderationController.resolveReport,
 );
+router.post(
+  "/moderation/reports/:reportId/escalate",
+  requireAdminPermission([PERMISSIONS.REPORTS_ASSIGN, PERMISSIONS.REPORTS_RESOLVE]),
+  validate(moderationController.escalateSchema, "body"),
+  moderationController.escalateReport,
+);
+router.post(
+  "/moderation/reports/:reportId/reopen",
+  adminSensitiveActionRateLimiter,
+  requireSuperAdmin,
+  validate(moderationController.reopenReportSchema, "body"),
+  moderationController.reopenReport,
+);
 router.get(
   "/moderation/ai-reports",
   requireAdminPermission([PERMISSIONS.REPORTS_READ, PERMISSIONS.AI_ANALYTICS_READ]),
   moderationController.listAiModerationReports,
+);
+router.get(
+  "/moderation/ai-reports/:reportId",
+  requireAdminPermission([PERMISSIONS.REPORTS_READ, PERMISSIONS.AI_ANALYTICS_READ]),
+  moderationController.getAiModerationReportDetails,
 );
 router.patch(
   "/moderation/ai-reports/:reportId",
@@ -383,30 +511,87 @@ router.patch(
   validate(moderationController.updateAiReportSchema, "body"),
   moderationController.updateAiModerationReport,
 );
+router.post(
+  "/moderation/ai-reports/:reportId/escalate",
+  requireAdminPermission([PERMISSIONS.REPORTS_RESOLVE, PERMISSIONS.AI_QUOTAS_UPDATE]),
+  validate(moderationController.escalateSchema, "body"),
+  moderationController.escalateAiModerationReport,
+);
 
 // Calls
 router.get(
-  "/calls",
+  "/calls/summary",
   requireAdminPermission(PERMISSIONS.CALLS_READ),
-  callsController.getCallsOverview,
+  callsController.getCallsSummary,
+);
+router.get(
+  "/calls/live",
+  requireAdminPermission(PERMISSIONS.CALLS_READ),
+  callsController.getActiveCalls,
 );
 router.get(
   "/calls/active",
   requireAdminPermission(PERMISSIONS.CALLS_READ),
   callsController.getActiveCalls,
 );
+router.get(
+  "/calls/export",
+  requireAdminPermission(PERMISSIONS.CALLS_READ),
+  securityExportRateLimiter,
+  callsController.exportCallsCsv,
+);
+router.get(
+  "/calls",
+  requireAdminPermission(PERMISSIONS.CALLS_READ),
+  callsController.getCallsOverview,
+);
+router.get(
+  "/calls/:id",
+  requireAdminPermission(PERMISSIONS.CALLS_READ),
+  callsController.getCallDetails,
+);
+router.post(
+  "/calls/:id/end",
+  requireAdminPermission(PERMISSIONS.CALLS_TERMINATE),
+  adminSensitiveActionRateLimiter,
+  requireRecentMfa,
+  validate(callsController.endCallSchema, "body"),
+  callsController.endCallByAdmin,
+);
 router.post(
   "/calls/:callId/terminate",
   requireAdminPermission(PERMISSIONS.CALLS_TERMINATE),
+  adminSensitiveActionRateLimiter,
+  requireRecentMfa,
   validate(callsController.terminateCallSchema, "body"),
   callsController.terminateCall,
 );
 
-// AI Operations
+// AI Operations & Super Admin Control Center
 router.get(
   "/ai",
   requireAdminPermission([PERMISSIONS.AI_ANALYTICS_READ, PERMISSIONS.AI_QUOTAS_READ]),
   aiController.getAiOverview,
+);
+router.get(
+  "/ai/users",
+  requireAdminPermission([PERMISSIONS.AI_ANALYTICS_READ, PERMISSIONS.AI_QUOTAS_READ]),
+  aiController.listUsersUsage,
+);
+router.get(
+  "/ai/users/:userId",
+  requireAdminPermission([PERMISSIONS.AI_ANALYTICS_READ, PERMISSIONS.AI_QUOTAS_READ]),
+  aiController.getUserDetail,
+);
+router.get(
+  "/ai/logs",
+  requireAdminPermission(PERMISSIONS.AI_ANALYTICS_READ),
+  aiController.listRequestLogs,
+);
+router.get(
+  "/ai/audit-logs",
+  requireAdminPermission([PERMISSIONS.AI_ANALYTICS_READ, PERMISSIONS.AUDIT_READ]),
+  aiController.listAuditLogs,
 );
 router.patch(
   "/ai/quotas/:userId",
@@ -415,18 +600,70 @@ router.patch(
   aiController.updateAiUserQuota,
 );
 router.patch(
+  "/ai/quotas-defaults",
+  adminSensitiveActionRateLimiter,
+  requireSuperAdmin,
+  validate(aiController.updateQuotaPolicySchema, "body"),
+  aiController.updateQuotaPolicy,
+);
+router.patch(
   "/ai/feature-availability",
   adminSensitiveActionRateLimiter,
   requireAdminPermission(PERMISSIONS.AI_FEATURES_MANAGE),
   validate(aiController.updateAiFeatureSchema, "body"),
   aiController.updateAiFeatureAvailability,
 );
+router.patch(
+  "/ai/features/:featureKey",
+  adminSensitiveActionRateLimiter,
+  requireAdminPermission(PERMISSIONS.AI_FEATURES_MANAGE),
+  validate(aiController.updateFeaturePolicySchema, "body"),
+  aiController.updateFeaturePolicy,
+);
+router.patch(
+  "/ai/users/:userId/restriction",
+  adminSensitiveActionRateLimiter,
+  requireAdminPermission(PERMISSIONS.AI_FEATURES_MANAGE),
+  validate(aiController.updateUserRestrictionSchema, "body"),
+  aiController.updateUserRestriction,
+);
+router.post(
+  "/ai/provider/test",
+  adminSensitiveActionRateLimiter,
+  requireSuperAdmin,
+  aiController.testGeminiProvider,
+);
+router.patch(
+  "/ai/provider/config",
+  adminSensitiveActionRateLimiter,
+  requireSuperAdmin,
+  validate(aiController.updateProviderConfigSchema, "body"),
+  aiController.updateProviderConfig,
+);
+router.post(
+  "/ai/abort-active",
+  adminSensitiveActionRateLimiter,
+  requireSuperAdmin,
+  validate(aiController.abortActiveAiSchema, "body"),
+  aiController.abortActiveAi,
+);
 
-// Stories Moderation
+// Stories Moderation & Analytics
 router.get(
   "/stories",
   requireAdminPermission(PERMISSIONS.STORIES_READ),
   storiesController.listActiveStories,
+);
+router.get(
+  "/stories/audit-logs",
+  requireAdminPermission(PERMISSIONS.STORIES_READ),
+  requireAdminPermission(PERMISSIONS.AUDIT_READ),
+  storiesController.listStoryAuditLogs,
+);
+router.get(
+  "/stories/:storyId",
+  requireAdminPermission(PERMISSIONS.STORIES_READ),
+  storiesController.getStoryDetails,
 );
 router.delete(
   "/stories/:storyId",
@@ -434,17 +671,71 @@ router.delete(
   storiesController.deleteStoryByAdmin,
 );
 
-// Notifications & Broadcasts
+// Notifications & Broadcasts Control Center
 router.get(
   "/notifications",
   requireAdminPermission(PERMISSIONS.NOTIFICATIONS_READ),
   notificationsController.getNotificationAnalytics,
 );
+router.get(
+  "/notifications/audiences/preview",
+  requireAdminPermission([PERMISSIONS.NOTIFICATIONS_READ, PERMISSIONS.NOTIFICATIONS_BROADCAST]),
+  notificationsController.previewAudienceTargets,
+);
+router.get(
+  "/notifications/deliveries",
+  requireAdminPermission(PERMISSIONS.NOTIFICATIONS_READ),
+  notificationsController.listDeliveryLogs,
+);
+router.get(
+  "/notifications/audit-logs",
+  requireAdminPermission([PERMISSIONS.NOTIFICATIONS_READ, PERMISSIONS.AUDIT_READ]),
+  notificationsController.listNotificationAuditLogs,
+);
+router.get(
+  "/notifications/broadcasts/:broadcastId",
+  requireAdminPermission(PERMISSIONS.NOTIFICATIONS_READ),
+  notificationsController.getBroadcastDetails,
+);
 router.post(
   "/notifications/broadcast",
+  adminSensitiveActionRateLimiter,
   requireAdminPermission(PERMISSIONS.NOTIFICATIONS_BROADCAST),
   validate(notificationsController.broadcastNotificationSchema, "body"),
   notificationsController.broadcastSystemNotification,
+);
+router.patch(
+  "/notifications/broadcasts/:broadcastId",
+  adminSensitiveActionRateLimiter,
+  requireAdminPermission(PERMISSIONS.NOTIFICATIONS_BROADCAST),
+  validate(notificationsController.updateScheduledBroadcastSchema, "body"),
+  notificationsController.updateScheduledBroadcast,
+);
+router.post(
+  "/notifications/broadcasts/:broadcastId/cancel",
+  adminSensitiveActionRateLimiter,
+  requireAdminPermission(PERMISSIONS.NOTIFICATIONS_BROADCAST),
+  validate(notificationsController.cancelBroadcastSchema, "body"),
+  notificationsController.cancelBroadcast,
+);
+router.post(
+  "/notifications/broadcasts/:broadcastId/retry-failed",
+  adminSensitiveActionRateLimiter,
+  requireSuperAdmin,
+  notificationsController.retryFailedForBroadcast,
+);
+router.post(
+  "/notifications/deliveries/:logId/retry",
+  adminSensitiveActionRateLimiter,
+  requireSuperAdmin,
+  notificationsController.retryDeliveryLog,
+);
+router.patch(
+  "/notifications/policy",
+  adminSensitiveActionRateLimiter,
+  requireSuperAdmin,
+  validate(notificationsController.updateNotificationPolicySchema, "body"),
+  notificationsController.updateNotificationPolicy,
 );
 
 // Analytics & Exports
@@ -459,6 +750,32 @@ router.get(
   requireAdminPermission(PERMISSIONS.ANALYTICS_EXPORT),
   analyticsController.exportAnalyticsCsv,
 );
+router.get(
+  "/analytics/export-report",
+  adminSensitiveActionRateLimiter,
+  requireAdminPermission(PERMISSIONS.ANALYTICS_EXPORT),
+  analyticsController.exportAnalyticsReport,
+);
+for (const section of [
+  "overview",
+  "users",
+  "engagement",
+  "messages",
+  "groups",
+  "calls",
+  "stories",
+  "notifications",
+  "ai-usage",
+  "security",
+  "activity-heatmap",
+  "retention",
+]) {
+  router.get(
+    `/analytics/${section}`,
+    requireAdminPermission(PERMISSIONS.ANALYTICS_READ),
+    analyticsController.getAnalyticsSection(section),
+  );
+}
 
 // Audit Logs & Security
 router.get(

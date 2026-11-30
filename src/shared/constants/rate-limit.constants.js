@@ -157,9 +157,17 @@ export const SOCKET_RATE_LIMITS = Object.freeze({
     capacity: 5,
     refillPerSec: 1,
   }),
+  CALL_HEARTBEAT: Object.freeze({
+    capacity: 30,
+    refillPerSec: 2,
+  }),
   CALL_QUALITY: Object.freeze({
     capacity: 30,
     refillPerSec: 5,
+  }),
+  CALL_QUALITY_STATS: Object.freeze({
+    capacity: 20,
+    refillPerSec: 1,
   }),
   GCALL_SIGNAL: Object.freeze({
     capacity: 100,

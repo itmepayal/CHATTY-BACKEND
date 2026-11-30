@@ -9,6 +9,7 @@ import { getArchivedGroupSet } from "../repositories/group-archive.repository.js
 import * as locationShareRepository from "../../messaging/repositories/location-share.repository.js";
 import * as contactRepository from "../../contacts/repositories/contact.repository.js";
 import * as userRepository from "../../users/repositories/user.repository.js";
+import User from "../../users/models/users.model.js";
 import * as groupCallRepository from "../../calling/repositories/group-call.repository.js";
 import { io } from "../../../infrastructure/socket/socket.js";
 import { terminateGroupCallByGroup } from "../../calling/signaling/groupCallSignaling.js";
@@ -124,7 +125,10 @@ export const notifyKeysNeeded = async (group, newIds) => {
 export const loadGroup = (id) =>
   groupRepository
     .findById(id)
-    .populate("members.userId", "fullName avatar username profilePhotoVisibility profilePhotoExceptions");
+    .populate(
+      "members.userId",
+      "fullName avatar username profilePhotoVisibility profilePhotoExceptions",
+    );
 
 export const formatGroup = (
   group,
@@ -250,7 +254,9 @@ const formatGroupReply = (r) => {
                 : hasLocation
                   ? "location"
                   : "text",
-    sticker: r.sticker?.url ? { url: r.sticker.url, name: r.sticker.name } : null,
+    sticker: r.sticker?.url
+      ? { url: r.sticker.url, name: r.sticker.name }
+      : null,
     gift: r.gift?.name
       ? {
           name: r.gift.name,
@@ -281,7 +287,8 @@ export const formatGroupMessage = (msg, viewerId = null) => {
   const sender = msg.senderId?._id ? msg.senderId : null;
   const hasLocation =
     !isDeleted &&
-    Number.isFinite(msg.location?.lat) && Number.isFinite(msg.location?.lng);
+    Number.isFinite(msg.location?.lat) &&
+    Number.isFinite(msg.location?.lng);
 
   return {
     id: String(msg._id),
@@ -300,11 +307,11 @@ export const formatGroupMessage = (msg, viewerId = null) => {
           featuredBadge: sender.featuredBadge || null,
         }
       : null,
-    text: isDeleted ? "" : (msg.text || ""),
+    text: isDeleted ? "" : msg.text || "",
     e2ee: isDeleted ? false : !!msg.e2ee,
     encrypted: isDeleted ? false : !!msg.e2ee,
-    iv: isDeleted ? null : (msg.e2ee ? msg.iv || null : null),
-    keyVersion: isDeleted ? null : (msg.e2ee ? (msg.keyVersion ?? null) : null),
+    iv: isDeleted ? null : msg.e2ee ? msg.iv || null : null,
+    keyVersion: isDeleted ? null : msg.e2ee ? (msg.keyVersion ?? null) : null,
     image:
       !isDeleted && msg.image?.url
         ? { url: msg.image.url, public_id: msg.image.public_id }
@@ -382,7 +389,9 @@ export const formatGroupMessage = (msg, viewerId = null) => {
     sticker:
       !isDeleted && msg.sticker?.url
         ? {
-            stickerId: msg.sticker.stickerId ? String(msg.sticker.stickerId) : "",
+            stickerId: msg.sticker.stickerId
+              ? String(msg.sticker.stickerId)
+              : "",
             packId: msg.sticker.packId ? String(msg.sticker.packId) : "",
             packName: msg.sticker.packName || "",
             url: msg.sticker.url,
@@ -395,7 +404,9 @@ export const formatGroupMessage = (msg, viewerId = null) => {
             height: msg.sticker.height || 256,
           }
         : null,
-    messageType: msg.messageType || (msg.sticker?.url ? "sticker" : msg.gift?.name ? "gift" : "text"),
+    messageType:
+      msg.messageType ||
+      (msg.sticker?.url ? "sticker" : msg.gift?.name ? "gift" : "text"),
     isViewOnce: Boolean(msg.isViewOnce),
     viewOnceViewedBy: Array.isArray(msg.viewOnceViewedBy)
       ? msg.viewOnceViewedBy.map((u) => String(u._id || u))
@@ -421,8 +432,8 @@ export const formatGroupMessage = (msg, viewerId = null) => {
     pinnedAt: !isDeleted && msg.pinnedAt ? msg.pinnedAt : null,
     isStarred: Boolean(
       viewerId &&
-        Array.isArray(msg.starredBy) &&
-        msg.starredBy.some((id) => String(id) === String(viewerId)),
+      Array.isArray(msg.starredBy) &&
+      msg.starredBy.some((id) => String(id) === String(viewerId)),
     ),
     starredBy: Array.isArray(msg.starredBy) ? msg.starredBy.map(String) : [],
     mentionAll: Boolean(msg.mentionAll),
@@ -559,7 +570,10 @@ export const getLast = (groupId, joinedAt, blockedIds) =>
       senderId: { $nin: blockedIds },
     })
     .sort({ createdAt: -1 })
-    .populate("senderId", "fullName avatar profilePhotoVisibility profilePhotoExceptions");
+    .populate(
+      "senderId",
+      "fullName avatar profilePhotoVisibility profilePhotoExceptions",
+    );
 
 export const emitMemberConversation = async (groupId, member) => {
   const uid = sid(member.userId);
@@ -656,7 +670,9 @@ export const broadcastGroupMessage = async (group, message, senderId) => {
     let isMemberLocked = false;
     if (!isSelf) {
       const memberPrivacy = await getOrFetchPrivacy(id);
-      isMemberLocked = (memberPrivacy?.lockedChats || []).includes(String(group._id));
+      isMemberLocked = (memberPrivacy?.lockedChats || []).includes(
+        String(group._id),
+      );
     }
 
     if (isMemberLocked) {
@@ -669,7 +685,11 @@ export const broadcastGroupMessage = async (group, message, senderId) => {
         createdAt: basePayload.createdAt,
         updatedAt: basePayload.updatedAt,
       };
-      emitToUser(id, GROUP_SOCKET_EVENTS.GROUP_NEW_MESSAGE, redactedGroupPayload);
+      emitToUser(
+        id,
+        GROUP_SOCKET_EVENTS.GROUP_NEW_MESSAGE,
+        redactedGroupPayload,
+      );
     } else {
       const memberPayload = canSeePhoto
         ? basePayload
@@ -765,7 +785,11 @@ export const broadcastGroupMessage = async (group, message, senderId) => {
             senderId: sId,
             senderName: sender?.fullName || "Someone",
             groupName: group.name,
-            mentionType: isMentionAll ? "all" : isMentioned ? "user" : undefined,
+            mentionType: isMentionAll
+              ? "all"
+              : isMentioned
+                ? "user"
+                : undefined,
             mentionedUserId: isMentioned ? id : undefined,
             timestamp: message.createdAt || new Date(),
           },
@@ -924,7 +948,91 @@ export const getGroupDetails = async (groupId, me) => {
   return presentGroup(group, { archived }, me);
 };
 
-export const updateGroupService = async ({ group, me, name, file, whoCanPin, mentionAllPermission }) => {
+export const assertGroupGovernanceAllows = (group, action, actorId = null) => {
+  if (!group) return;
+  const st = group.status || "active";
+  if (st === "suspended") {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "This group is currently suspended by an administrator.",
+    );
+  }
+  if (st === "archived") {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "This group has been archived and is read-only.",
+    );
+  }
+  if (st === "deleted") {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Group not found.");
+  }
+
+  const r = group.restrictions || {};
+  if (action === "invite" && r.disableInvites) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "New invitations are restricted in this group by an administrator.",
+    );
+  }
+  if (action === "add_member" && r.disableMemberAdd) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Adding new members is restricted in this group by an administrator.",
+    );
+  }
+  if (action === "edit_metadata" && r.restrictMetadataEdit) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Editing group metadata is restricted by an administrator.",
+    );
+  }
+  if (action === "change_role" && r.restrictRoleChanges) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Changing member roles is restricted by an administrator.",
+    );
+  }
+  if (action === "send_message") {
+    if (r.restrictMessaging) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        "Messaging is currently restricted in this group by an administrator.",
+      );
+    }
+    if (actorId && Array.isArray(group.suspendedMembers)) {
+      const isSuspendedMember = group.suspendedMembers.some(
+        (m) => String(m.userId) === String(actorId),
+      );
+      if (isSuspendedMember) {
+        throw new ApiError(
+          StatusCodes.FORBIDDEN,
+          "You are suspended from sending messages in this group.",
+        );
+      }
+    }
+    if (group.permissions?.whoCanSendMessages === "admins" && actorId) {
+      const uid = String(actorId);
+      const isOwner = String(group.owner?._id || group.owner) === uid;
+      const member = (group.members || []).find((m) => sid(m.userId) === uid);
+      if (!isOwner && member?.role !== "admin") {
+        throw new ApiError(
+          StatusCodes.FORBIDDEN,
+          "Only group admins can send messages in this group.",
+        );
+      }
+    }
+  }
+};
+
+export const updateGroupService = async ({
+  group,
+  me,
+  name,
+  file,
+  whoCanPin,
+  mentionAllPermission,
+}) => {
+  assertGroupGovernanceAllows(group, "edit_metadata", me);
   let changed = false;
   let oldPublicId = null;
   let newAvatar = null;
@@ -1052,7 +1160,10 @@ export const getMyGroupsList = async (me, options = {}) => {
   const [groups, blocked, archivedSet, meDoc] = await Promise.all([
     groupRepository
       .find({ "members.userId": me })
-      .populate("members.userId", "fullName avatar profilePhotoVisibility profilePhotoExceptions"),
+      .populate(
+        "members.userId",
+        "fullName avatar profilePhotoVisibility profilePhotoExceptions",
+      ),
     getBlockedByMe(me),
     getArchivedGroupSet(me),
     userRepository.findById(me).select("lockedChats +lockEpoch").lean(),
@@ -1196,7 +1307,9 @@ export const validateGroupMessageInput = async (group, me, body, file) => {
   if (body.sticker) {
     try {
       parsedSticker =
-        typeof body.sticker === "string" ? JSON.parse(body.sticker) : body.sticker;
+        typeof body.sticker === "string"
+          ? JSON.parse(body.sticker)
+          : body.sticker;
     } catch (_e) {
       if (typeof body.sticker === "string") {
         parsedSticker = { url: body.sticker };
@@ -1315,7 +1428,14 @@ export const updateGroupForRequest = async ({
 }) => {
   const { group, member } = await getGroupAndMember(groupId, me);
   assertAdmin(member);
-  return updateGroupService({ group, me, name, file, whoCanPin, mentionAllPermission });
+  return updateGroupService({
+    group,
+    me,
+    name,
+    file,
+    whoCanPin,
+    mentionAllPermission,
+  });
 };
 
 export const deleteGroupForRequest = async ({ groupId, me }) => {

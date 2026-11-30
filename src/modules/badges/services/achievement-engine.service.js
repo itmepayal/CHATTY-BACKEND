@@ -1,14 +1,49 @@
 import mongoose from "mongoose";
-import Badge from "../models/badge.model.js";
+import Badge, { BADGE_STATUSES } from "../models/badge.model.js";
 import UserBadge from "../models/user-badge.model.js";
 import AchievementProgress from "../models/achievement-progress.model.js";
 import BadgeAuditLog from "../models/badge-audit-log.model.js";
+import BadgeAutomationConfig from "../models/badge-automation-config.model.js";
 import User from "../../users/models/users.model.js";
 import { DEFAULT_BADGES } from "../data/default-badges.data.js";
+import { normalizeCriteriaType } from "../data/achievement-rules.data.js";
 import { io } from "../../../infrastructure/socket/socket.js";
 import { dispatchNotification } from "../../notifications/services/notification.service.js";
 import { NOTIFICATION_TYPES } from "../../notifications/models/notification.model.js";
 import Wallet from "../../gifts/models/wallet.model.js";
+
+const AUTOMATION_CACHE_TTL_MS = 2000;
+let automationCache = null;
+let automationCacheExpiresAt = 0;
+
+export const invalidateBadgeAutomationCache = () => {
+  automationCache = null;
+  automationCacheExpiresAt = 0;
+};
+
+export const getBadgeAutomationConfig = async ({ fresh = false } = {}) => {
+  const now = Date.now();
+  if (!fresh && automationCache && now < automationCacheExpiresAt) {
+    return automationCache;
+  }
+  let doc = await BadgeAutomationConfig.findOne({ key: "badge_automation_global" }).lean();
+  if (!doc) {
+    doc = await BadgeAutomationConfig.findOneAndUpdate(
+      { key: "badge_automation_global" },
+      {
+        $setOnInsert: {
+          key: "badge_automation_global",
+          globalEnabled: true,
+          disabledCriteriaTypes: [],
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    ).lean();
+  }
+  automationCache = doc;
+  automationCacheExpiresAt = now + AUTOMATION_CACHE_TTL_MS;
+  return doc;
+};
 
 /**
  * Ensures all default badges exist in the database.
@@ -17,9 +52,20 @@ import Wallet from "../../gifts/models/wallet.model.js";
 export const ensureDefaultBadgesSeeded = async () => {
   try {
     for (const badgeDef of DEFAULT_BADGES) {
+      const normalizedType = normalizeCriteriaType(badgeDef.criteria?.type);
       await Badge.findOneAndUpdate(
         { slug: badgeDef.slug },
-        { $setOnInsert: badgeDef },
+        {
+          $setOnInsert: {
+            ...badgeDef,
+            status: BADGE_STATUSES.ACTIVE,
+            isActive: true,
+            isDeleted: false,
+            visibility: badgeDef.isSecret ? "secret" : "public",
+            autoAwardEnabled: normalizedType !== "manual",
+            allowManualAward: true,
+          },
+        },
         { upsert: true, new: true, setDefaultsOnInsert: true },
       );
     }
@@ -29,72 +75,163 @@ export const ensureDefaultBadgesSeeded = async () => {
 };
 
 /**
- * Evaluates and awards a badge to a user idempotently.
+ * Runs an async operation inside a MongoDB transaction when supported,
+ * seamlessly falling back to non-transactional execution on standalone mongod.
  */
-export const awardBadge = async (userId, badge, reason = "Achievement Criteria Met", adminId = null) => {
-  if (!userId || !badge) return null;
+export const runWithOptionalTransaction = async (fn) => {
+  let session = null;
+  let useTx = false;
+  try {
+    session = await mongoose.startSession();
+    session.startTransaction();
+    useTx = true;
+  } catch {
+    session = null;
+    useTx = false;
+  }
 
   try {
+    const res = await fn(useTx ? session : null);
+    if (useTx) await session.commitTransaction();
+    return res;
+  } catch (err) {
+    if (useTx && session) {
+      await session.abortTransaction().catch(() => {});
+    }
+    if (
+      useTx &&
+      (err?.code === 20 ||
+        err?.message?.includes("replica set member") ||
+        err?.errorResponse?.code === 20)
+    ) {
+      return await fn(null);
+    }
+    throw err;
+  } finally {
+    if (session) session.endSession().catch(() => {});
+  }
+};
+
+export const sanitizePublicBadgePayload = (badge) => ({
+  _id: badge._id,
+  slug: badge.slug,
+  name: badge.name,
+  description: badge.description,
+  icon: badge.icon,
+  imageUrl: badge.imageUrl || "",
+  category: badge.category,
+  rarity: badge.rarity,
+  rewards: badge.rewards,
+  color: badge.color,
+});
+
+/**
+ * Evaluates and awards a badge to a user idempotently.
+ * Never silently overwrites revoked awards during automatic evaluation.
+ */
+export const awardBadge = async (
+  userId,
+  badge,
+  reason = "Achievement Criteria Met",
+  adminId = null,
+  options = {},
+) => {
+  if (!userId || !badge) return null;
+  const effectiveStatus = badge.status || (badge.isActive === false ? "disabled" : "active");
+  if (badge.isDeleted || effectiveStatus !== BADGE_STATUSES.ACTIVE) {
+    return null;
+  }
+
+  try {
+    const now = new Date();
+    const awardSource = adminId ? "manual" : "automatic";
+
     const existing = await UserBadge.findOne({
       userId,
       badgeSlug: badge.slug,
-    });
+    }).lean();
 
     if (existing) {
+      // Never silently re-award a revoked badge through automatic or blind award calls
       if (existing.isRevoked) {
-        existing.isRevoked = false;
-        existing.revokedAt = null;
-        existing.revokedReason = null;
-        existing.revokedBy = null;
-        existing.unlockedAt = new Date();
-        await existing.save();
-      } else {
-        return existing; // Already earned
+        return null;
       }
-    } else {
-      await UserBadge.create({
-        userId,
-        badgeId: badge._id,
-        badgeSlug: badge.slug,
-        unlockedAt: new Date(),
-        isFeatured: false,
-        expiresAt: badge.isTemporary && badge.durationDays
-          ? new Date(Date.now() + badge.durationDays * 86400000)
-          : null,
-      });
+      return existing;
     }
 
-    // Reward user with wallet coins if badge has a coin reward
-    if (badge.rewards?.coins > 0) {
-      await Wallet.findOneAndUpdate(
-        { userId },
-        { $inc: { balance: badge.rewards.coins, totalReceived: badge.rewards.coins } },
-        { upsert: true },
+    const createdUserBadge = await runWithOptionalTransaction(async (txSession) => {
+      const opts = txSession ? { session: txSession } : {};
+
+      const [created] = await UserBadge.create(
+        [
+          {
+            userId,
+            badgeId: badge._id,
+            badgeSlug: badge.slug,
+            unlockedAt: now,
+            awardSource,
+            awardedBy: adminId || null,
+            awardReason: reason || "",
+            adminNote: options.note || "",
+            isFeatured: false,
+            expiresAt:
+              badge.isTemporary && badge.durationDays
+                ? new Date(now.getTime() + badge.durationDays * 86400000)
+                : null,
+            history: [
+              {
+                action: "awarded",
+                source: awardSource,
+                actorId: adminId || null,
+                reason: reason || "",
+                note: options.note || "",
+                at: now,
+              },
+            ],
+          },
+        ],
+        opts,
       );
-    }
 
-    // Set as featured badge automatically if user doesn't have one yet
-    const userDoc = await User.findById(userId).select("featuredBadge").lean();
-    if (!userDoc?.featuredBadge) {
-      await User.findByIdAndUpdate(userId, { featuredBadge: badge._id });
-    }
+      if (badge.rewards?.coins > 0) {
+        await Wallet.findOneAndUpdate(
+          { userId },
+          {
+            $inc: {
+              balance: badge.rewards.coins,
+              totalReceived: badge.rewards.coins,
+            },
+          },
+          { upsert: true, ...opts },
+        );
+      }
 
-    // Real-time socket event delivery to user's personal room
+      const userDoc = await User.findById(userId)
+        .select("featuredBadge")
+        .session(txSession || null)
+        .lean();
+      if (userDoc && !userDoc.featuredBadge) {
+        await User.findByIdAndUpdate(
+          userId,
+          { $set: { featuredBadge: badge._id } },
+          opts,
+        );
+      }
+
+      return created;
+    });
+
+    // Real-time socket event delivery to user's personal room (strictly sanitized public payload)
     if (io) {
       const payload = {
-        badge: {
-          _id: badge._id,
-          slug: badge.slug,
-          name: badge.name,
-          description: badge.description,
-          icon: badge.icon,
-          category: badge.category,
-          rarity: badge.rarity,
-          rewards: badge.rewards,
-          color: badge.color,
+        badge: sanitizePublicBadgePayload(badge),
+        userBadge: {
+          _id: createdUserBadge._id,
+          awardSource,
+          unlockedAt: createdUserBadge.unlockedAt,
         },
         rewardCoins: badge.rewards?.coins || 0,
-        unlockedAt: new Date(),
+        unlockedAt: createdUserBadge.unlockedAt,
       };
       io.to(userId.toString()).emit("badge:unlocked", payload);
       io.to(userId.toString()).emit("achievement:completed", payload);
@@ -108,7 +245,7 @@ export const awardBadge = async (userId, badge, reason = "Achievement Criteria M
         category: "achievement",
         type: NOTIFICATION_TYPES.ACHIEVEMENT_UNLOCKED,
         title: "Achievement Unlocked! 🏆",
-        body: `You unlocked the ${badge.rarity.toUpperCase()} badge: "${badge.name}"!`,
+        body: `You unlocked the ${String(badge.rarity || "common").toUpperCase()} badge: "${badge.name}"!`,
         data: {
           badgeId: String(badge._id),
           badgeSlug: badge.slug,
@@ -116,23 +253,28 @@ export const awardBadge = async (userId, badge, reason = "Achievement Criteria M
           rewardCoins: badge.rewards?.coins || 0,
         },
       });
-    } catch (_notifErr) {
+    } catch {
       // Non-fatal
     }
 
-    // Audit log if admin awarded
-    if (adminId) {
+    // Legacy caller audit log compatibility when awardBadge is invoked directly with adminId
+    if (adminId && !options.skipAuditLog) {
       await BadgeAuditLog.create({
         badgeId: badge._id,
         badgeSlug: badge.slug,
+        badgeName: badge.name,
         userId,
         adminId,
         action: "manual_award",
-        reason,
+        reason: reason || "",
+        newState: {
+          awardSource: "manual",
+          unlockedAt: createdUserBadge.unlockedAt,
+        },
       });
     }
 
-    return true;
+    return createdUserBadge;
   } catch (error) {
     if (error?.code === 11000) {
       // Duplicate key race condition safely handled
@@ -145,50 +287,108 @@ export const awardBadge = async (userId, badge, reason = "Achievement Criteria M
 
 /**
  * Central event-driven progress tracker.
- * Efficient, non-blocking, and concurrency-safe.
+ * Efficient, non-blocking, automation-config aware, and concurrency-safe.
  */
 export const trackActivity = async (userId, activityType, count = 1, metadata = {}) => {
   if (!userId || !activityType) return;
 
   try {
-    // Find all active badges requiring this activity
+    const normalizedType = normalizeCriteriaType(activityType);
+    if (normalizedType === "manual") return;
+
+    const config = await getBadgeAutomationConfig();
+    if (!config?.globalEnabled) return;
+    if (
+      Array.isArray(config.disabledCriteriaTypes) &&
+      config.disabledCriteriaTypes.includes(normalizedType)
+    ) {
+      return;
+    }
+
+    // Find all active, non-deleted, automation-enabled badges requiring this activity
     const eligibleBadges = await Badge.find({
-      "criteria.type": activityType,
+      "criteria.type": normalizedType,
       isActive: true,
+      isDeleted: { $ne: true },
+      autoAwardEnabled: { $ne: false },
+      $or: [{ status: BADGE_STATUSES.ACTIVE }, { status: { $exists: false } }],
     }).lean();
 
     if (!eligibleBadges || eligibleBadges.length === 0) return;
 
+    const hasSnapshotValue =
+      typeof metadata?.absoluteValue === "number" && Number.isFinite(metadata.absoluteValue);
+
     for (const badge of eligibleBadges) {
-      // Fetch or update progress atomically
-      const progress = await AchievementProgress.findOneAndUpdate(
-        { userId, badgeSlug: badge.slug },
-        {
-          $setOnInsert: {
-            criteriaType: activityType,
-            targetProgress: badge.criteria.threshold,
+      const targetThreshold = Math.max(1, Number(badge.criteria?.threshold) || 1);
+      let progress;
+
+      if (hasSnapshotValue) {
+        progress = await AchievementProgress.findOneAndUpdate(
+          { userId, badgeSlug: badge.slug },
+          {
+            $setOnInsert: {
+              criteriaType: normalizedType,
+            },
+            $set: {
+              targetProgress: targetThreshold,
+              lastTrackedAt: new Date(),
+            },
+            $max: {
+              currentProgress: Math.max(0, metadata.absoluteValue),
+            },
           },
-          $inc: { currentProgress: count },
-          $set: { lastTrackedAt: new Date() },
-        },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
-      );
-
-      // Check if requirement reached
-      if (progress.currentProgress >= progress.targetProgress && !progress.isCompleted) {
-        progress.isCompleted = true;
-        progress.completedAt = new Date();
-        await progress.save();
-
-        await awardBadge(userId, badge);
+          { upsert: true, new: true, setDefaultsOnInsert: true },
+        );
       } else {
-        // Emit progress update to user socket
+        progress = await AchievementProgress.findOneAndUpdate(
+          { userId, badgeSlug: badge.slug },
+          {
+            $setOnInsert: {
+              criteriaType: normalizedType,
+            },
+            $inc: { currentProgress: count },
+            $set: {
+              targetProgress: targetThreshold,
+              lastTrackedAt: new Date(),
+            },
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true },
+        );
+      }
+
+      if (!progress) continue;
+
+      if (progress.currentProgress >= progress.targetProgress && !progress.isCompleted) {
+        // Atomic completion claim prevents duplicate concurrent awards and double coin credits
+        const claimed = await AchievementProgress.findOneAndUpdate(
+          {
+            _id: progress._id,
+            isCompleted: false,
+            currentProgress: { $gte: progress.targetProgress },
+          },
+          {
+            $set: {
+              isCompleted: true,
+              completedAt: new Date(),
+            },
+          },
+          { new: true },
+        );
+
+        if (claimed) {
+          await awardBadge(userId, badge, `Completed ${normalizedType} milestone`);
+        }
+      } else if (!progress.isCompleted) {
         if (io) {
           const progressPayload = {
             badgeSlug: badge.slug,
             currentProgress: progress.currentProgress,
             targetProgress: progress.targetProgress,
-            percentage: Math.min(100, Math.round((progress.currentProgress / progress.targetProgress) * 100)),
+            percentage: Math.min(
+              100,
+              Math.round((progress.currentProgress / progress.targetProgress) * 100),
+            ),
           };
           io.to(userId.toString()).emit("achievement:progress", progressPayload);
           io.to(userId.toString()).emit("badge:progress", progressPayload);
@@ -196,8 +396,10 @@ export const trackActivity = async (userId, activityType, count = 1, metadata = 
       }
     }
   } catch (error) {
-    // Fire-and-forget: activity tracking should not break core messages or operations
-    console.error(`[AchievementEngine] trackActivity failed for ${activityType}:`, error?.message || error);
+    console.error(
+      `[AchievementEngine] trackActivity failed for ${activityType}:`,
+      error?.message || error,
+    );
   }
 };
 
@@ -206,7 +408,13 @@ export const trackActivity = async (userId, activityType, count = 1, metadata = 
  */
 export const getUserAchievements = async (userId) => {
   const [allBadges, userBadges, userProgress] = await Promise.all([
-    Badge.find({ isActive: true }).sort({ order: 1 }).lean(),
+    Badge.find({
+      isActive: true,
+      isDeleted: { $ne: true },
+      $or: [{ status: BADGE_STATUSES.ACTIVE }, { status: { $exists: false } }],
+    })
+      .sort({ order: 1 })
+      .lean(),
     UserBadge.find({ userId, isRevoked: false }).lean(),
     AchievementProgress.find({ userId }).lean(),
   ]);
@@ -214,7 +422,11 @@ export const getUserAchievements = async (userId) => {
   const earnedMap = new Map(userBadges.map((ub) => [ub.badgeSlug, ub]));
   const progressMap = new Map(userProgress.map((up) => [up.badgeSlug, up]));
 
-  const achievements = allBadges.map((badge) => {
+  const visibleBadges = allBadges.filter(
+    (b) => b.visibility !== "hidden" && !(b.isSecret && !earnedMap.has(b.slug)),
+  );
+
+  const achievements = visibleBadges.map((badge) => {
     const earned = earnedMap.get(badge.slug);
     const prog = progressMap.get(badge.slug);
     const target = badge.criteria?.threshold || 1;
@@ -227,6 +439,7 @@ export const getUserAchievements = async (userId) => {
       name: badge.name,
       description: badge.description,
       icon: badge.icon,
+      imageUrl: badge.imageUrl || "",
       category: badge.category,
       rarity: badge.rarity,
       rewards: badge.rewards,
@@ -242,16 +455,19 @@ export const getUserAchievements = async (userId) => {
     };
   });
 
-  const totalBadges = allBadges.length;
-  const unlockedCount = userBadges.length;
-  const totalCompletionPercent = totalBadges > 0 ? Math.round((unlockedCount / totalBadges) * 100) : 0;
+  const totalBadges = visibleBadges.length;
+  const unlockedCount = achievements.filter((a) => a.isUnlocked).length;
+  const totalCompletionPercent =
+    totalBadges > 0 ? Math.round((unlockedCount / totalBadges) * 100) : 0;
 
   const achieved = achievements.filter((a) => a.isUnlocked);
   const inProgress = achievements
     .filter((a) => !a.isUnlocked)
     .sort((a, b) => b.percentage - a.percentage);
 
-  const streakProg = userProgress.find((p) => p.criteriaType === "streak_days" || p.badgeSlug === "streak_master");
+  const streakProg = userProgress.find(
+    (p) => p.criteriaType === "streak_days" || p.badgeSlug === "streak_master",
+  );
   const streak = Math.max(1, streakProg?.currentProgress || 1);
 
   return {
@@ -272,13 +488,15 @@ export const getUserAchievements = async (userId) => {
 
 /**
  * Returns a user's earned badges, filtered by privacy settings if viewerId != userId.
+ * Preserves earned awards even if the badge definition was later disabled or archived.
  */
 export const getUserEarnedBadges = async (userId, viewerId = null) => {
   const isOwner = String(userId) === String(viewerId);
 
-  // Check user visibility setting if not owner
   if (!isOwner) {
-    const user = await User.findById(userId).select("badgeVisibility blockedUsers").lean();
+    const user = await User.findById(userId)
+      .select("badgeVisibility blockedUsers")
+      .lean();
     if (!user) return [];
     if (user.badgeVisibility === "private") return [];
     if (user.blockedUsers?.map(String).includes(String(viewerId))) return [];
@@ -290,7 +508,7 @@ export const getUserEarnedBadges = async (userId, viewerId = null) => {
     .lean();
 
   return userBadges
-    .filter((ub) => ub.badgeId)
+    .filter((ub) => ub.badgeId && !ub.badgeId.isDeleted)
     .map((ub) => ({
       _id: ub._id,
       badgeId: ub.badgeId._id,
@@ -298,11 +516,14 @@ export const getUserEarnedBadges = async (userId, viewerId = null) => {
       name: ub.badgeId.name,
       description: ub.badgeId.description,
       icon: ub.badgeId.icon,
+      imageUrl: ub.badgeId.imageUrl || "",
       category: ub.badgeId.category,
       rarity: ub.badgeId.rarity,
       color: ub.badgeId.color,
       rewards: ub.badgeId.rewards,
+      badgeStatus: ub.badgeId.status || (ub.badgeId.isActive ? "active" : "disabled"),
       unlockedAt: ub.unlockedAt,
+      awardSource: ub.awardSource || "automatic",
       isFeatured: ub.isFeatured,
       displayOrder: ub.displayOrder,
       badge: ub.badgeId,
@@ -314,7 +535,6 @@ export const getUserEarnedBadges = async (userId, viewerId = null) => {
  */
 export const setFeaturedBadge = async (userId, badgeId) => {
   if (!badgeId || badgeId === "none") {
-    // Unset featured badge
     await Promise.all([
       UserBadge.updateMany({ userId }, { $set: { isFeatured: false } }),
       User.findByIdAndUpdate(userId, { featuredBadge: null }),
@@ -331,7 +551,7 @@ export const setFeaturedBadge = async (userId, badgeId) => {
     isRevoked: false,
   }).populate("badgeId");
 
-  if (!userBadge) {
+  if (!userBadge || !userBadge.badgeId || userBadge.badgeId.isDeleted) {
     throw new Error("You have not unlocked this badge yet.");
   }
 
@@ -345,30 +565,58 @@ export const setFeaturedBadge = async (userId, badgeId) => {
 };
 
 /**
- * Admin manual award with audit logging.
+ * Admin manual award (kept for backward compatibility; delegates validation).
  */
 export const adminAwardBadge = async (adminId, userId, badgeSlug, reason = "") => {
-  const badge = await Badge.findOne({ slug: badgeSlug, isActive: true });
-  if (!badge) throw new Error("Badge not found");
+  const badge = await Badge.findOne({
+    slug: badgeSlug,
+    isActive: true,
+    isDeleted: { $ne: true },
+  });
+  if (!badge) throw new Error("Badge not found or is not active");
 
-  const awarded = await awardBadge(userId, badge, reason, adminId);
+  const existing = await UserBadge.findOne({ userId, badgeSlug: badge.slug }).lean();
+  if (existing && !existing.isRevoked) {
+    throw new Error("User already holds this active badge");
+  }
+  if (existing && existing.isRevoked) {
+    throw new Error("Badge was previously revoked for this user. Use Restore Revoked Award instead.");
+  }
+
+  const awarded = await awardBadge(userId, badge, reason || "Manual administrative award", adminId);
   return awarded;
 };
 
 /**
- * Admin manual revoke with audit logging.
+ * Admin manual revoke with audit logging and preserved history.
  */
 export const adminRevokeBadge = async (adminId, userId, badgeSlug, reason = "") => {
-  const userBadge = await UserBadge.findOne({ userId, badgeSlug, isRevoked: false });
+  const now = new Date();
+  const userBadge = await UserBadge.findOneAndUpdate(
+    { userId, badgeSlug, isRevoked: false },
+    {
+      $set: {
+        isRevoked: true,
+        revokedAt: now,
+        revokedReason: reason || "Revoked by administrator",
+        revokedBy: adminId,
+        isFeatured: false,
+      },
+      $inc: { revocationCount: 1 },
+      $push: {
+        history: {
+          action: "revoked",
+          source: "manual",
+          actorId: adminId,
+          reason: reason || "Revoked by administrator",
+          at: now,
+        },
+      },
+    },
+    { new: true },
+  );
   if (!userBadge) throw new Error("Badge not held by user");
 
-  userBadge.isRevoked = true;
-  userBadge.revokedAt = new Date();
-  userBadge.revokedReason = reason;
-  userBadge.revokedBy = adminId;
-  await userBadge.save();
-
-  // If this was featured, clear it
   const userDoc = await User.findById(userId).select("featuredBadge").lean();
   if (String(userDoc?.featuredBadge) === String(userBadge.badgeId)) {
     await User.findByIdAndUpdate(userId, { featuredBadge: null });
@@ -385,8 +633,9 @@ export const adminRevokeBadge = async (adminId, userId, badgeSlug, reason = "") 
 
   if (io) {
     io.to(userId.toString()).emit("badge:revoked", {
+      badgeId: String(userBadge.badgeId),
       badgeSlug,
-      reason,
+      reason: reason || "Badge revoked by administrator",
     });
   }
 
@@ -394,15 +643,26 @@ export const adminRevokeBadge = async (adminId, userId, badgeSlug, reason = "") 
 };
 
 export const createBadge = async (adminId, badgeData) => {
-  const badge = await Badge.create(badgeData);
+  const badge = await Badge.create({
+    ...badgeData,
+    createdBy: adminId,
+    updatedBy: adminId,
+  });
   await BadgeAuditLog.create({
     badgeId: badge._id,
     badgeSlug: badge.slug,
+    badgeName: badge.name,
     adminId,
-    userId: adminId,
+    userId: null,
     action: "create_badge",
     reason: "New badge definition created by admin",
-    metadata: badgeData,
+    newState: {
+      slug: badge.slug,
+      name: badge.name,
+      status: badge.status,
+      category: badge.category,
+      rarity: badge.rarity,
+    },
   });
   return badge;
 };

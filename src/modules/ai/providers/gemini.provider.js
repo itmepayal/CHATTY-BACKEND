@@ -11,6 +11,14 @@ import {
 import { sanitizeText } from "../utils/ai-validators.js";
 import { runLocalCorrection, runLocalRewrite, runLocalHinglish } from "./local-linguistic.provider.js";
 import { assertServiceFeatureEnabled } from "../../../middlewares/feature-flags.middleware.js";
+import {
+  classifyAiFailure,
+  extractUsageMetadataTokens,
+  getAiContext,
+  recordAiRequestTelemetry,
+  resolveEffectiveGeminiConfig,
+  updateProviderHealthSnapshot,
+} from "../services/aiGovernance.service.js";
 
 const activeAiControllers = new Set();
 
@@ -20,12 +28,14 @@ export function trackAiAbortController(controller) {
 }
 
 export function abortActiveAiRequests() {
+  const count = activeAiControllers.size;
   for (const controller of activeAiControllers) {
     try {
       controller.abort(new Error("AI_DISABLED_BY_ADMIN"));
     } catch {}
   }
   activeAiControllers.clear();
+  return count;
 }
 
 let aiClient = null;
@@ -69,22 +79,72 @@ export const generateGeminiContent = async ({
   input,
   jsonMode = false,
   config = {},
+  feature = null,
+  userId = null,
+  requestId = null,
 }) => {
   await assertServiceFeatureEnabled("ai");
 
+  const ctx = getAiContext();
+  const effectiveFeature = feature || ctx?.feature || "gemini.generate";
+  const effectiveUserId = userId ?? ctx?.userId ?? null;
+  const effectiveRequestId = requestId ?? ctx?.requestId ?? null;
+  const startedAt = Date.now();
+
+  const runtimeCfg = await resolveEffectiveGeminiConfig();
+  if (!testGenerateContentOverride && !runtimeCfg.geminiEnabled) {
+    const err = new Error("Gemini AI provider is currently paused by an administrator.");
+    err.status = 503;
+    err.code = "PROVIDER_DISABLED";
+    if (ctx) ctx.geminiAttempted = true;
+    await recordAiRequestTelemetry({
+      requestId: effectiveRequestId,
+      userId: effectiveUserId,
+      feature: effectiveFeature,
+      category: ctx?.category || null,
+      provider: "gemini",
+      model: runtimeCfg.primaryModel,
+      status: "blocked",
+      failureCategory: "provider_disabled",
+      latencyMs: Date.now() - startedAt,
+      httpStatus: 503,
+      errorMessage: err.message,
+    });
+    throw err;
+  }
+
   const ai = getGeminiClient();
   if (!ai && !testGenerateContentOverride) {
+    if (ctx) ctx.geminiAttempted = true;
+    await recordAiRequestTelemetry({
+      requestId: effectiveRequestId,
+      userId: effectiveUserId,
+      feature: effectiveFeature,
+      category: ctx?.category || null,
+      provider: "gemini",
+      model: runtimeCfg.primaryModel,
+      status: "error",
+      failureCategory: "unconfigured",
+      latencyMs: Date.now() - startedAt,
+      httpStatus: 503,
+      errorMessage: AI_ERROR_MESSAGES.SERVICE_UNCONFIGURED,
+    });
     throw new Error(AI_ERROR_MESSAGES.SERVICE_UNCONFIGURED);
   }
 
   const providerCall =
     testGenerateContentOverride || ai.models.generateContent.bind(ai.models);
   const isChat = Array.isArray(input);
+  const modelsToTry = runtimeCfg.models?.length ? runtimeCfg.models : MODELS;
 
   const deadlineMs = Date.now() + AI_REQUEST_DEADLINE_MS;
   let lastError = null;
+  let lastModel = modelsToTry[0] || PRIMARY_MODEL;
 
-  for (const model of MODELS) {
+  if (ctx) ctx.geminiAttempted = true;
+
+  for (const model of modelsToTry) {
+    lastModel = model;
     for (let attempt = 1; attempt <= AI_ATTEMPTS_PER_MODEL; attempt++) {
       await assertServiceFeatureEnabled("ai");
       if (Date.now() >= deadlineMs) break;
@@ -116,6 +176,31 @@ export const generateGeminiContent = async ({
 
         const output = sanitizeText(response?.text ?? "");
         if (!output) throw new Error("Empty response from AI provider.");
+
+        const latencyMs = Date.now() - startedAt;
+        const tokens = extractUsageMetadataTokens(response);
+        if (ctx) ctx.geminiSucceeded = true;
+
+        await recordAiRequestTelemetry({
+          requestId: effectiveRequestId,
+          userId: effectiveUserId,
+          feature: effectiveFeature,
+          category: ctx?.category || null,
+          provider: "gemini",
+          model,
+          status: "success",
+          latencyMs,
+          ...tokens,
+          httpStatus: 200,
+        });
+
+        await updateProviderHealthSnapshot({
+          status: "healthy",
+          modelTested: model,
+          latencyMs,
+          isLiveTraffic: true,
+        });
+
         return output;
       } catch (error) {
         clearTimeout(timer);
@@ -127,5 +212,37 @@ export const generateGeminiContent = async ({
     }
   }
 
-  throw lastError || new Error("Gemini AI request failed.");
+  const finalError = lastError || new Error("Gemini AI request failed.");
+  const errStatus =
+    typeof finalError?.status === "number"
+      ? finalError.status
+      : typeof finalError?.statusCode === "number"
+        ? finalError.statusCode
+        : 502;
+  const failureCategory = classifyAiFailure(finalError, errStatus);
+  const latencyMs = Date.now() - startedAt;
+
+  await recordAiRequestTelemetry({
+    requestId: effectiveRequestId,
+    userId: effectiveUserId,
+    feature: effectiveFeature,
+    category: ctx?.category || null,
+    provider: "gemini",
+    model: lastModel,
+    status: "error",
+    failureCategory,
+    latencyMs,
+    httpStatus: errStatus,
+    errorMessage: finalError?.message,
+  });
+
+  await updateProviderHealthSnapshot({
+    status: "error",
+    modelTested: lastModel,
+    latencyMs,
+    errorMessage: finalError?.message,
+    isLiveTraffic: true,
+  });
+
+  throw finalError;
 };

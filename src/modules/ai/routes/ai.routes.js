@@ -11,6 +11,7 @@ import {
   validateRewriteBody,
   validateHinglishBody,
   validateChatbotBody,
+  validateGenerateImageBody,
 } from "../validations/ai.validation.js";
 
 const router = Router();
@@ -60,7 +61,12 @@ router.post("/group/announcement", aiController.groupAnnouncement);
 router.get("/group/topics", aiController.groupTopics);
 
 /* 2. Image Studio */
-router.post("/image/generate", aiController.generateImage);
+router.post("/image/generate", validateGenerateImageBody, aiController.generateImage);
+router.get("/image/status/:jobId", aiController.getImageJobStatus);
+router.post("/image/cancel/:jobId", aiController.cancelImageJob);
+router.get("/image/recent", aiController.getRecentImages);
+router.get("/image/:id/download", aiController.downloadGeneratedImage);
+router.delete("/image/:id", aiController.deleteGeneratedImage);
 router.post("/image/avatar", aiController.generateAvatar);
 router.post("/image/sticker", aiController.generateSticker);
 router.post("/image/remove-bg", aiController.removeBackground);

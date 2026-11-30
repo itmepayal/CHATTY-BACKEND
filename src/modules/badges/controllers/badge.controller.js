@@ -1,12 +1,25 @@
 import { StatusCodes } from "http-status-codes";
+import asyncHandler from "../../../middlewares/asyncHandler.middleware.js";
 import * as achievementService from "../services/achievement-engine.service.js";
-import Badge from "../models/badge.model.js";
-import BadgeAuditLog from "../models/badge-audit-log.model.js";
+import * as badgeAdminService from "../services/badge-admin.service.js";
+import Badge, { BADGE_STATUSES } from "../models/badge.model.js";
 import User from "../../users/models/users.model.js";
+import { isValidObjectId } from "../../../shared/utils/object-id.util.js";
+
+// ==========================================
+// Public / Authenticated User Endpoints
+// ==========================================
 
 export const getBadgesCatalog = async (req, res) => {
   try {
-    const badges = await Badge.find({ isActive: true }).sort({ order: 1 }).lean();
+    const badges = await Badge.find({
+      isActive: true,
+      isDeleted: { $ne: true },
+      visibility: { $ne: "hidden" },
+      $or: [{ status: BADGE_STATUSES.ACTIVE }, { status: { $exists: false } }],
+    })
+      .sort({ order: 1 })
+      .lean();
     const categories = [...new Set(badges.map((b) => b.category))];
     return res.status(StatusCodes.OK).json({
       success: true,
@@ -28,14 +41,17 @@ export const getBadgeDetails = async (req, res) => {
     const { badgeId } = req.params;
     const badge = await Badge.findOne({
       $or: [
-        { _id: badgeId.match(/^[0-9a-fA-F]{24}$/) ? badgeId : null },
-        { slug: badgeId },
+        { _id: isValidObjectId(badgeId) ? badgeId : null },
+        { slug: String(badgeId).toLowerCase() },
       ],
       isActive: true,
+      isDeleted: { $ne: true },
     }).lean();
 
     if (!badge) {
-      return res.status(StatusCodes.NOT_FOUND).json({ success: false, message: "Badge not found" });
+      return res
+        .status(StatusCodes.NOT_FOUND)
+        .json({ success: false, message: "Badge not found" });
     }
 
     return res.status(StatusCodes.OK).json({ success: true, data: badge });
@@ -84,6 +100,11 @@ export const getMyBadges = async (req, res) => {
 export const getUserBadges = async (req, res) => {
   try {
     const { userId } = req.params;
+    if (!isValidObjectId(userId)) {
+      return res
+        .status(StatusCodes.BAD_REQUEST)
+        .json({ success: false, message: "Invalid userId." });
+    }
     const [badges, userDoc] = await Promise.all([
       achievementService.getUserEarnedBadges(userId, req.user?._id),
       User.findById(userId).populate("featuredBadge").lean(),
@@ -146,109 +167,209 @@ export const updateBadgeVisibility = async (req, res) => {
   }
 };
 
-// Admin Controllers
-export const adminAwardBadge = async (req, res) => {
-  try {
-    let { userId, badgeSlug, badgeId, reason } = req.body;
-    if (!badgeSlug && badgeId) {
-      const b = await Badge.findById(badgeId).lean();
-      if (b) badgeSlug = b.slug;
-    }
+// ==========================================
+// Enterprise Super Admin Governance Controllers
+// ==========================================
 
-    if (!userId || !badgeSlug) {
-      return res.status(StatusCodes.BAD_REQUEST).json({
-        success: false,
-        message: "userId and badgeSlug are required.",
-      });
-    }
+export const adminGetOverview = asyncHandler(async (_req, res) => {
+  const data = await badgeAdminService.getAdminOverview();
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    data,
+  });
+});
 
-    const awarded = await achievementService.adminAwardBadge(req.user._id, userId, badgeSlug, reason);
-    return res.status(StatusCodes.OK).json({
-      success: true,
-      message: "Badge awarded successfully.",
-      data: awarded,
-    });
-  } catch (error) {
-    return res.status(StatusCodes.BAD_REQUEST).json({
-      success: false,
-      message: error?.message || "Failed to award badge",
-    });
-  }
-};
+export const adminListBadges = asyncHandler(async (req, res) => {
+  const data = await badgeAdminService.listAdminBadges(req.query);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    data,
+  });
+});
 
-export const adminRevokeBadge = async (req, res) => {
-  try {
-    let { userId, badgeSlug, badgeId, reason } = req.body;
-    if (!badgeSlug && badgeId) {
-      const b = await Badge.findById(badgeId).lean();
-      if (b) badgeSlug = b.slug;
-    }
+export const adminGetBadgeDetail = asyncHandler(async (req, res) => {
+  const data = await badgeAdminService.getAdminBadgeDetail(req.params.badgeId);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    data,
+  });
+});
 
-    if (!userId || !badgeSlug) {
-      return res.status(StatusCodes.BAD_REQUEST).json({
-        success: false,
-        message: "userId and badgeSlug are required.",
-      });
-    }
+export const adminGetBadgeRecipients = asyncHandler(async (req, res) => {
+  const data = await badgeAdminService.getBadgeRecipients(req.params.badgeId, req.query);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    data,
+  });
+});
 
-    await achievementService.adminRevokeBadge(req.user._id, userId, badgeSlug, reason);
-    return res.status(StatusCodes.OK).json({
-      success: true,
-      message: "Badge revoked successfully.",
-    });
-  } catch (error) {
-    return res.status(StatusCodes.BAD_REQUEST).json({
-      success: false,
-      message: error?.message || "Failed to revoke badge",
-    });
-  }
-};
+export const adminCreateBadge = asyncHandler(async (req, res) => {
+  const payload = req.validated?.body || req.body;
+  const badge = await badgeAdminService.createAdminBadge(req, payload);
+  return res.status(StatusCodes.CREATED).json({
+    success: true,
+    message: "Badge created successfully.",
+    data: badge,
+  });
+});
 
-export const adminGetAuditLogs = async (req, res) => {
-  try {
-    const page = Math.max(1, parseInt(req.query.page) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
-    const skip = (page - 1) * limit;
+export const adminUpdateBadge = asyncHandler(async (req, res) => {
+  const payload = req.validated?.body || req.body;
+  const badge = await badgeAdminService.updateAdminBadge(
+    req,
+    req.params.badgeId,
+    payload,
+  );
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    message: "Badge updated successfully.",
+    data: badge,
+  });
+});
 
-    const [logs, total] = await Promise.all([
-      BadgeAuditLog.find()
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .populate("userId", "fullName username avatar")
-        .populate("adminId", "fullName username avatar")
-        .populate("badgeId", "name icon rarity category")
-        .lean(),
-      BadgeAuditLog.countDocuments(),
-    ]);
+export const adminUpdateBadgeStatus = asyncHandler(async (req, res) => {
+  const payload = req.validated?.body || req.body;
+  const badge = await badgeAdminService.updateBadgeStatus(
+    req,
+    req.params.badgeId,
+    payload,
+  );
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    message: `Badge status updated to ${badge.status}.`,
+    data: badge,
+  });
+});
 
-    return res.status(StatusCodes.OK).json({
-      success: true,
-      data: {
-        logs,
-        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
-      },
-    });
-  } catch (error) {
-    return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
-      success: false,
-      message: error?.message || "Failed to fetch audit logs",
-    });
-  }
-};
+export const adminUpdateBadgeEligibility = asyncHandler(async (req, res) => {
+  const payload = req.validated?.body || req.body;
+  const badge = await badgeAdminService.updateBadgeEligibility(
+    req,
+    req.params.badgeId,
+    payload,
+  );
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    message: "Badge eligibility configuration updated.",
+    data: badge,
+  });
+});
 
-export const adminCreateBadge = async (req, res) => {
-  try {
-    const badge = await achievementService.createBadge(req.user._id, req.body);
-    return res.status(StatusCodes.CREATED).json({
-      success: true,
-      message: "Badge created successfully.",
-      data: badge,
-    });
-  } catch (error) {
-    return res.status(StatusCodes.BAD_REQUEST).json({
-      success: false,
-      message: error?.message || "Failed to create badge",
-    });
-  }
-};
+export const adminBulkBadgeAction = asyncHandler(async (req, res) => {
+  const payload = req.validated?.body || req.body;
+  const result = await badgeAdminService.bulkBadgeAction(req, payload);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    message: `Processed ${result.updated.length} badge(s).`,
+    data: result,
+  });
+});
+
+export const adminDeleteBadge = asyncHandler(async (req, res) => {
+  const payload = req.validated?.body || req.body;
+  const result = await badgeAdminService.deleteAdminBadge(
+    req,
+    req.params.badgeId,
+    payload,
+  );
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    message: "Badge safely deleted.",
+    data: result,
+  });
+});
+
+export const adminUploadBadgeArtwork = asyncHandler(async (req, res) => {
+  const data = await badgeAdminService.uploadBadgeArtwork(req, req.file);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    message: "Badge artwork uploaded successfully.",
+    data,
+  });
+});
+
+export const adminSearchUsers = asyncHandler(async (req, res) => {
+  const users = await badgeAdminService.searchUsersForBadge(
+    req.query.q,
+    req.query.limit,
+  );
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    data: { users },
+  });
+});
+
+export const adminListAwards = asyncHandler(async (req, res) => {
+  const data = await badgeAdminService.listAdminAwards(req.query);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    data,
+  });
+});
+
+export const adminGetUserBadgeProfile = asyncHandler(async (req, res) => {
+  const data = await badgeAdminService.getUserBadgeProfile(req.params.userId);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    data,
+  });
+});
+
+export const adminAwardBadge = asyncHandler(async (req, res) => {
+  const payload = req.validated?.body || req.body;
+  const awarded = await badgeAdminService.adminManualAwardBadge(req, payload);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    message: "Badge awarded successfully.",
+    data: awarded,
+  });
+});
+
+export const adminRevokeBadge = asyncHandler(async (req, res) => {
+  const payload = req.validated?.body || req.body;
+  const revoked = await badgeAdminService.adminManualRevokeBadge(req, payload);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    message: "Badge revoked successfully.",
+    data: revoked,
+  });
+});
+
+export const adminRestoreAward = asyncHandler(async (req, res) => {
+  const payload = req.validated?.body || req.body;
+  const restored = await badgeAdminService.adminRestoreRevokedAward(req, {
+    ...payload,
+    userBadgeId: req.params.userBadgeId || payload.userBadgeId,
+  });
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    message: "Revoked badge award restored successfully.",
+    data: restored,
+  });
+});
+
+export const adminGetAutomation = asyncHandler(async (_req, res) => {
+  const data = await badgeAdminService.getAutomationOverview();
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    data,
+  });
+});
+
+export const adminUpdateAutomation = asyncHandler(async (req, res) => {
+  const payload = req.validated?.body || req.body;
+  const data = await badgeAdminService.updateAutomationConfig(req, payload);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    message: "Badge automation configuration updated.",
+    data,
+  });
+});
+
+export const adminGetAuditLogs = asyncHandler(async (req, res) => {
+  const data = await badgeAdminService.listBadgeAuditLogs(req.query);
+  return res.status(StatusCodes.OK).json({
+    success: true,
+    data,
+  });
+});

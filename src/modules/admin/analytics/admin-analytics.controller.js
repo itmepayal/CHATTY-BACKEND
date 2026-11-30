@@ -1,230 +1,306 @@
 import { StatusCodes } from "http-status-codes";
 import asyncHandler from "../../../middlewares/asyncHandler.middleware.js";
 import ApiResponse from "../../../shared/responses/api-response.js";
-import User from "../../users/models/users.model.js";
-import Message from "../../messaging/models/message.model.js";
-import GroupMessage from "../../groups/models/group-message.model.js";
-import Group from "../../groups/models/group.model.js";
-import Call from "../../calling/models/call.model.js";
-import GroupCall from "../../calling/models/group-call.model.js";
-import Report from "../../messaging/models/report.model.js";
-import Story from "../../stories/models/story.model.js";
-import Notification from "../../notifications/models/notification.model.js";
-import AIUsage from "../../ai/models/ai-usage.model.js";
+import ApiError from "../../../shared/errors/api-error.js";
 import { recordAuditLog } from "../audit/services/admin-audit.service.js";
-
-const buildDateRange = (daysInput) => {
-  const days = Math.min(90, Math.max(1, Number(daysInput) || 14));
-  const now = new Date();
-  const start = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (days - 1)),
-  );
-  const labels = [];
-  for (let i = 0; i < days; i += 1) {
-    const d = new Date(start.getTime() + i * 24 * 60 * 60 * 1000);
-    labels.push(d.toISOString().slice(0, 10));
-  }
-  return { days, start, now, labels };
-};
+import {
+  escapeCsvCell,
+  getPlatformAnalytics,
+} from "./admin-analytics.service.js";
 
 export const getAnalytics = asyncHandler(async (req, res) => {
-  const { days, start, now, labels } = buildDateRange(req.query.days);
-  const currentMonth = now.toISOString().slice(0, 7);
-
-  const [
-    userTrend,
-    dmTrend,
-    gmTrend,
-    callTrend,
-    reportTrend,
-    dmTypeSplit,
-    e2eeSplit,
-    topActiveGroups,
-    modBreakdown,
-    storyAgg,
-    notifAgg,
-    aiAgg,
-  ] = await Promise.all([
-    User.aggregate([
-      { $match: { createdAt: { $gte: start } } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } },
-    ]),
-    Message.aggregate([
-      { $match: { createdAt: { $gte: start } } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } },
-    ]),
-    GroupMessage.aggregate([
-      { $match: { createdAt: { $gte: start } } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } },
-    ]),
-    Call.aggregate([
-      { $match: { startedAt: { $gte: start } } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$startedAt" } }, count: { $sum: 1 } } },
-    ]),
-    Report.aggregate([
-      { $match: { createdAt: { $gte: start } } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } },
-    ]),
-    Message.aggregate([
-      { $group: { _id: "$messageType", count: { $sum: 1 } } },
-    ]),
-    Message.aggregate([
-      { $group: { _id: "$isEncrypted", count: { $sum: 1 } } },
-    ]),
-    Group.aggregate([
-      {
-        $project: {
-          name: 1,
-          status: { $ifNull: ["$status", "active"] },
-          memberCount: { $size: { $ifNull: ["$members", []] } },
-          lastMessageAt: 1,
-        },
-      },
-      { $sort: { memberCount: -1 } },
-      { $limit: 10 },
-    ]),
-    Report.aggregate([
-      { $group: { _id: { reason: "$reason", status: "$status" }, count: { $sum: 1 } } },
-    ]),
-    Story.aggregate([
-      { $match: { expiresAt: { $gt: now } } },
-      {
-        $group: {
-          _id: "$mediaType",
-          count: { $sum: 1 },
-          totalViews: { $sum: { $size: { $ifNull: ["$viewers", []] } } },
-        },
-      },
-    ]),
-    Notification.aggregate([
-      {
-        $group: {
-          _id: "$isRead",
-          count: { $sum: 1 },
-        },
-      },
-    ]),
-    AIUsage.aggregate([
-      { $match: { month: currentMonth } },
-      {
-        $group: {
-          _id: null,
-          textRequests: { $sum: "$textRequests" },
-          imageGenerations: { $sum: "$imageGenerations" },
-          voiceMinutes: { $sum: "$voiceMinutes" },
-          analysisRequests: { $sum: "$analysisRequests" },
-        },
-      },
-    ]),
-  ]);
-
-  const toMap = (rows) => new Map(rows.map((r) => [r._id, r.count]));
-  const uMap = toMap(userTrend);
-  const dMap = toMap(dmTrend);
-  const gMap = toMap(gmTrend);
-  const cMap = toMap(callTrend);
-  const rMap = toMap(reportTrend);
-
-  const timeline = labels.map((date) => ({
-    date,
-    registrations: uMap.get(date) || 0,
-    directMessages: dMap.get(date) || 0,
-    groupMessages: gMap.get(date) || 0,
-    calls: cMap.get(date) || 0,
-    reports: rMap.get(date) || 0,
-  }));
-
-  const readCounts = Object.fromEntries(notifAgg.map((n) => [String(Boolean(n._id)), n.count]));
-
+  const data = await getPlatformAnalytics({
+    query: req.query,
+    permissions: req.adminPermissions || [],
+  });
   return new ApiResponse(
     StatusCodes.OK,
-    {
-      rangeDays: days,
-      timeline,
-      distributions: {
-        messageTypes: dmTypeSplit.map((m) => ({ type: m._id || "text", count: m.count })),
-        e2eeSplit: e2eeSplit.map((e) => ({ encrypted: Boolean(e._id), count: e.count })),
-        moderationBreakdown: modBreakdown.map((m) => ({
-          reason: m._id.reason,
-          status: m._id.status,
-          count: m.count,
-        })),
-        storyEngagement24h: storyAgg.map((s) => ({
-          mediaType: s._id,
-          count: s.count,
-          totalViews: s.totalViews,
-        })),
-        notifications: {
-          read: readCounts.true || 0,
-          unread: readCounts.false || 0,
-        },
-        aiMonthlyUsage: aiAgg[0] || {
-          textRequests: 0,
-          imageGenerations: 0,
-          voiceMinutes: 0,
-          analysisRequests: 0,
-        },
-      },
-      topGroups: topActiveGroups,
-      dataAvailability: {
-        storiesWindowHours: 24,
-        communitiesSupported: false,
-        aiCostsTracked: false,
-      },
-    },
+    data,
     "Platform analytics retrieved.",
   ).send(res);
 });
 
+const SECTION_BUILDERS = {
+  overview: (data) => ({
+    range: data.range,
+    kpis: data.kpis,
+    dataAvailability: data.dataAvailability,
+    generatedAt: data.generatedAt,
+  }),
+  users: (data) => ({
+    range: data.range,
+    kpis: {
+      totalUsers: data.kpis.totalUsers,
+      activeUsers: data.kpis.activeUsers,
+      dau: data.kpis.dau,
+      mau: data.kpis.mau,
+      newRegistrations: data.kpis.newRegistrations,
+      newRegistrationsDeltaPct: data.kpis.newRegistrationsDeltaPct,
+      retentionRateDay7: data.kpis.retentionRateDay7,
+    },
+    chart: data.charts.userGrowth,
+    generatedAt: data.generatedAt,
+  }),
+  engagement: (data) => ({
+    range: data.range,
+    kpis: {
+      dau: data.kpis.dau,
+      mau: data.kpis.mau,
+      dailyActiveSessions: data.kpis.dailyActiveSessions,
+      activeStories: data.kpis.activeStories,
+      notificationReadRate: data.kpis.notificationReadRate,
+    },
+    chart: data.charts.engagement,
+    generatedAt: data.generatedAt,
+  }),
+  messages: (data) => ({
+    range: data.range,
+    kpis: {
+      totalMessages: data.kpis.totalMessages,
+      messagesInRange: data.kpis.messagesInRange,
+      messagesDeltaPct: data.kpis.messagesDeltaPct,
+      directMessages: data.kpis.directMessages,
+      groupMessages: data.kpis.groupMessages,
+      e2eeMessagesCount: data.kpis.e2eeMessagesCount,
+      e2eeAdoptionRate: data.kpis.e2eeAdoptionRate,
+      avgMessagesPerUser: data.kpis.avgMessagesPerUser,
+    },
+    chart: data.charts.messaging,
+    distribution: data.charts.messageDistribution,
+    messageTypes: data.distributions.messageTypes,
+    generatedAt: data.generatedAt,
+  }),
+  groups: (data) => ({
+    range: data.range,
+    kpis: {
+      totalGroups: data.kpis.totalGroups,
+      activeGroups: data.kpis.activeGroups,
+      communitiesCount: data.kpis.communitiesCount,
+    },
+    topGroups: data.charts.topGroups,
+    dataAvailability: {
+      communitiesSupported: data.dataAvailability.communitiesSupported,
+      communitiesReason: data.dataAvailability.communitiesReason,
+    },
+    generatedAt: data.generatedAt,
+  }),
+  calls: (data) => ({
+    range: data.range,
+    kpis: {
+      totalCalls: data.kpis.totalCalls,
+      callsDeltaPct: data.kpis.callsDeltaPct,
+      audioCalls: data.kpis.audioCalls,
+      videoCalls: data.kpis.videoCalls,
+      groupCalls: data.kpis.groupCalls,
+      completedCalls: data.kpis.completedCalls,
+      failedCalls: data.kpis.failedCalls,
+      missedCalls: data.kpis.missedCalls,
+      avgCallDurationSec: data.kpis.avgCallDurationSec,
+      liveCalls: data.kpis.liveCalls,
+      webRtcAvgPacketLossPercent: data.kpis.webRtcAvgPacketLossPercent,
+      webRtcAvgRttMs: data.kpis.webRtcAvgRttMs,
+      webRtcAvgJitterMs: data.kpis.webRtcAvgJitterMs,
+    },
+    chart: data.charts.calling,
+    outcomes: data.charts.callOutcomes,
+    generatedAt: data.generatedAt,
+  }),
+  stories: (data) => ({
+    range: data.range,
+    kpis: {
+      activeStories: data.kpis.activeStories,
+      storiesCreatedInRange: data.kpis.storiesCreatedInRange,
+      storyViewsInRange: data.kpis.storyViewsInRange,
+    },
+    chart: data.charts.stories,
+    generatedAt: data.generatedAt,
+  }),
+  notifications: (data) => ({
+    range: data.range,
+    kpis: {
+      notificationsSentInRange: data.kpis.notificationsSentInRange,
+      notificationReadRate: data.kpis.notificationReadRate,
+    },
+    chart: data.charts.notifications,
+    generatedAt: data.generatedAt,
+  }),
+  "ai-usage": (data) => ({
+    range: data.range,
+    kpis: {
+      aiRequests: data.kpis.aiRequests,
+      aiRequestsDeltaPct: data.kpis.aiRequestsDeltaPct,
+      aiSuccessfulRequests: data.kpis.aiSuccessfulRequests,
+      aiFailedRequests: data.kpis.aiFailedRequests,
+      aiInputTokens: data.kpis.aiInputTokens,
+      aiOutputTokens: data.kpis.aiOutputTokens,
+      aiTotalTokens: data.kpis.aiTotalTokens,
+      aiEstimatedCostUsd: data.kpis.aiEstimatedCostUsd,
+    },
+    chart: data.charts.aiUsage,
+    dataAvailability: {
+      aiTokensTracked: data.dataAvailability.aiTokensTracked,
+      aiCostsTracked: data.dataAvailability.aiCostsTracked,
+      aiCostReason: data.dataAvailability.aiCostReason,
+    },
+    generatedAt: data.generatedAt,
+  }),
+  security: (data) => ({
+    range: data.range,
+    kpis: {
+      pendingReports: data.kpis.pendingReports,
+      reportsInRange: data.kpis.reportsInRange,
+      aiFlaggedInRange: data.kpis.aiFlaggedInRange,
+      securityEventsInRange: data.kpis.securityEventsInRange,
+      criticalSecurityEventsInRange: data.kpis.criticalSecurityEventsInRange,
+      adminActionsInRange: data.kpis.adminActionsInRange,
+      dailyActiveSessions: data.kpis.dailyActiveSessions,
+      revokedSessions: data.kpis.revokedSessions,
+    },
+    chart: data.charts.securityModeration,
+    moderationBreakdown: data.distributions.moderationBreakdown,
+    generatedAt: data.generatedAt,
+  }),
+  "activity-heatmap": (data) => ({
+    range: data.range,
+    heatmap: data.charts.activityHeatmap,
+    generatedAt: data.generatedAt,
+  }),
+  retention: (data) => ({
+    range: data.range,
+    retentionRateDay7: data.kpis.retentionRateDay7,
+    cohorts: data.charts.retentionCohorts,
+    retentionTracked: data.dataAvailability.retentionTracked,
+    generatedAt: data.generatedAt,
+  }),
+};
+
+export const getAnalyticsSection = (section) =>
+  asyncHandler(async (req, res) => {
+    const builder = SECTION_BUILDERS[section];
+    if (!builder) {
+      throw new ApiError(StatusCodes.NOT_FOUND, "Unknown analytics section.");
+    }
+    const data = await getPlatformAnalytics({
+      query: req.query,
+      permissions: req.adminPermissions || [],
+    });
+    return new ApiResponse(
+      StatusCodes.OK,
+      builder(data),
+      `Platform analytics (${section}) retrieved.`,
+    ).send(res);
+  });
+
 export const exportAnalyticsCsv = asyncHandler(async (req, res) => {
-  const { days, start, labels } = buildDateRange(req.query.days);
+  const category = String(req.query.category || "all").trim().toLowerCase();
+  const data = await getPlatformAnalytics({
+    query: req.query,
+    permissions: req.adminPermissions || [],
+  });
 
-  const [userTrend, dmTrend, gmTrend, callTrend, reportTrend] = await Promise.all([
-    User.aggregate([
-      { $match: { createdAt: { $gte: start } } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } },
-    ]),
-    Message.aggregate([
-      { $match: { createdAt: { $gte: start } } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } },
-    ]),
-    GroupMessage.aggregate([
-      { $match: { createdAt: { $gte: start } } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } },
-    ]),
-    Call.aggregate([
-      { $match: { startedAt: { $gte: start } } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$startedAt" } }, count: { $sum: 1 } } },
-    ]),
-    Report.aggregate([
-      { $match: { createdAt: { $gte: start } } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } },
-    ]),
-  ]);
+  const headers = [
+    "date",
+    "registrations",
+    "active_users",
+    "direct_messages",
+    "group_messages",
+    "audio_calls",
+    "video_calls",
+    "group_calls",
+    "stories_created",
+    "story_views",
+    "ai_requests",
+    "ai_success",
+    "ai_failed",
+    "reports",
+    "security_events",
+    "admin_actions",
+  ];
 
-  const toMap = (rows) => new Map(rows.map((r) => [r._id, r.count]));
-  const uMap = toMap(userTrend);
-  const dMap = toMap(dmTrend);
-  const gMap = toMap(gmTrend);
-  const cMap = toMap(callTrend);
-  const rMap = toMap(reportTrend);
+  const rows = data.range.days > 0
+    ? data.charts.userGrowth.map((u, idx) => {
+        const msg = data.charts.messaging[idx] || {};
+        const call = data.charts.calling[idx] || {};
+        const story = data.charts.stories[idx] || {};
+        const ai = data.charts.aiUsage[idx] || {};
+        const sec = data.charts.securityModeration[idx] || {};
+        return [
+          u.date,
+          u.registrations ?? 0,
+          u.activeUsers ?? 0,
+          msg.directMessages ?? 0,
+          msg.groupMessages ?? 0,
+          call.audioCalls ?? 0,
+          call.videoCalls ?? 0,
+          call.groupCalls ?? 0,
+          story.storiesCreated ?? 0,
+          story.storyViews ?? 0,
+          ai.totalRequests ?? 0,
+          ai.successfulRequests ?? 0,
+          ai.failedRequests ?? 0,
+          sec.reports ?? 0,
+          sec.securityEvents ?? 0,
+          sec.adminActions ?? 0,
+        ]
+          .map(escapeCsvCell)
+          .join(",");
+      })
+    : [];
 
-  const header = "date,registrations,direct_messages,group_messages,calls,reports";
-  const rows = labels.map((d) =>
-    [d, uMap.get(d) || 0, dMap.get(d) || 0, gMap.get(d) || 0, cMap.get(d) || 0, rMap.get(d) || 0].join(","),
-  );
-  const csv = [header, ...rows].join("\n");
+  const csv = [headers.map(escapeCsvCell).join(","), ...rows].join("\n");
 
   await recordAuditLog({
     req,
     action: "data.export",
     targetType: "analytics",
-    targetId: `csv-${days}d`,
-    reason: `Exported ${days}-day analytics CSV`,
-    metadata: { days, rows: rows.length },
+    targetId: `csv-${data.range.preset}-${category}`,
+    reason: `Exported ${data.range.days}-day analytics CSV (${category})`,
+    metadata: {
+      preset: data.range.preset,
+      days: data.range.days,
+      category,
+      rows: rows.length,
+    },
   });
 
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
-  res.setHeader("Content-Disposition", `attachment; filename="chatty-analytics-${days}d.csv"`);
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="chatty-analytics-${data.range.preset}.csv"`,
+  );
   return res.status(StatusCodes.OK).send(csv);
+});
+
+export const exportAnalyticsReport = asyncHandler(async (req, res) => {
+  const data = await getPlatformAnalytics({
+    query: req.query,
+    permissions: req.adminPermissions || [],
+  });
+
+  await recordAuditLog({
+    req,
+    action: "data.export",
+    targetType: "analytics",
+    targetId: `report-${data.range.preset}`,
+    reason: `Exported ${data.range.days}-day analytics executive report`,
+    metadata: {
+      preset: data.range.preset,
+      days: data.range.days,
+      format: "printable_report",
+    },
+  });
+
+  return new ApiResponse(
+    StatusCodes.OK,
+    {
+      exportedAt: new Date().toISOString(),
+      range: data.range,
+      kpis: data.kpis,
+      topGroups: data.charts.topGroups,
+      callOutcomes: data.charts.callOutcomes,
+      notifications: data.charts.notifications,
+      dataAvailability: data.dataAvailability,
+    },
+    "Analytics executive report generated.",
+  ).send(res);
 });

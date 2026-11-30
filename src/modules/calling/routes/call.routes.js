@@ -73,6 +73,13 @@ router.get(
   callController.getIceServers,
 );
 
+router.post(
+  "/:callId/telemetry",
+  callIceServersLimiter,
+  validateCallIdParam,
+  callController.submitQualityTelemetry,
+);
+
 router.patch(
   "/mark-seen",
   callController.markMissedCallsSeen,

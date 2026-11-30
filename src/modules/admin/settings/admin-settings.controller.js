@@ -51,6 +51,12 @@ export const updateSystemSettings = asyncHandler(async (req, res) => {
         terminateAllActiveCalls(io, "calls-disabled-by-admin"),
         terminateAllActiveGroupCalls(io, "calls-disabled-by-admin"),
       ]);
+      const { emitAdminCallLifecycleEvent } = await import(
+        "../../calling/services/call-lifecycle.service.js"
+      );
+      emitAdminCallLifecycleEvent("admin:calls:feature_disabled", {
+        reason: "calls-disabled-by-admin",
+      });
     },
   });
 

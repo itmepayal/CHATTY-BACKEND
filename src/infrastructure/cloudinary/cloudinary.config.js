@@ -38,4 +38,30 @@ const deleteFileToCloudinary = async (publicId, resourceType = "image") => {
   }
 };
 
-export { uploadFileToCloudinary, deleteFileToCloudinary };
+const uploadBufferToCloudinary = (buffer, options = {}) =>
+  new Promise((resolve, reject) => {
+    if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
+      return reject(new Error("Empty image buffer cannot be uploaded."));
+    }
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder: "chatty/ai-generated",
+        resource_type: "image",
+        ...options,
+      },
+      (error, result) => {
+        if (error) return reject(error);
+        if (!result?.secure_url) {
+          return reject(new Error("Cloudinary did not return a secure_url."));
+        }
+        return resolve(result);
+      },
+    );
+    stream.end(buffer);
+  });
+
+export {
+  uploadFileToCloudinary,
+  uploadBufferToCloudinary,
+  deleteFileToCloudinary,
+};

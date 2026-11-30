@@ -16,7 +16,40 @@ const aiMediaSchema = new mongoose.Schema(
     prompt: {
       type: String,
       default: "",
-      maxLength: 1000,
+      maxLength: 2000,
+    },
+    style: {
+      type: String,
+      default: "digital-art",
+    },
+    aspectRatio: {
+      type: String,
+      default: "1:1",
+    },
+    quality: {
+      type: String,
+      enum: ["fast", "balanced", "high"],
+      default: "balanced",
+    },
+    fingerprint: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    provider: {
+      type: String,
+      default: "aihorde",
+    },
+    model: {
+      type: String,
+      default: null,
+    },
+    metrics: {
+      totalGenerationTimeMs: { type: Number, default: null },
+      queueWaitTimeMs: { type: Number, default: null },
+      inferenceTimeMs: { type: Number, default: null },
+      downloadTimeMs: { type: Number, default: null },
+      cloudinaryUploadTimeMs: { type: Number, default: null },
     },
     url: {
       type: String,
@@ -33,6 +66,10 @@ const aiMediaSchema = new mongoose.Schema(
     format: {
       type: String,
       default: "png",
+    },
+    mimeType: {
+      type: String,
+      default: "image/png",
     },
   },
   { timestamps: true },
