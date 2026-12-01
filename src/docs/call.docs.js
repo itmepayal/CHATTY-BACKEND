@@ -102,5 +102,193 @@
  *                     avatar: "https://res.cloudinary.com/.../avatar.jpg"
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
+ *   delete:
+ *     tags: [Calls]
+ *     operationId: clearCallHistory
+ *     summary: Clear all call history for the current user
+ *     responses:
+ *       200: { description: Call history cleared successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /calls/history/bulk-delete:
+ *   post:
+ *     tags: [Calls]
+ *     operationId: bulkDeleteCallHistoryPost
+ *     summary: Bulk delete call history records
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [callIds]
+ *             properties:
+ *               callIds:
+ *                 type: array
+ *                 minItems: 1
+ *                 maxItems: 100
+ *                 items: { type: string }
+ *     responses:
+ *       200: { description: Selected call history entries deleted successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /calls/history/bulk:
+ *   delete:
+ *     tags: [Calls]
+ *     operationId: bulkDeleteCallHistory
+ *     summary: Bulk delete call history records (DELETE alias)
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [callIds]
+ *             properties:
+ *               callIds:
+ *                 type: array
+ *                 minItems: 1
+ *                 maxItems: 100
+ *                 items: { type: string }
+ *     responses:
+ *       200: { description: Selected call history entries deleted successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /calls/history/clear:
+ *   delete:
+ *     tags: [Calls]
+ *     operationId: clearCallHistoryAlias
+ *     summary: Clear all call history for the current user
+ *     responses:
+ *       200: { description: Call history cleared successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /calls/history/{callId}:
+ *   delete:
+ *     tags: [Calls]
+ *     operationId: deleteCallHistoryItem
+ *     summary: Delete a single call history entry
+ *     parameters:
+ *       - in: path
+ *         name: callId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Call history entry deleted successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /calls/{callId}:
+ *   delete:
+ *     tags: [Calls]
+ *     operationId: deleteCallHistoryItemAlias
+ *     summary: Delete a single call history entry (short path alias)
+ *     parameters:
+ *       - in: path
+ *         name: callId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Call history entry deleted successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /calls/ice-servers:
+ *   get:
+ *     tags: [Calls]
+ *     operationId: getIceServers
+ *     summary: Fetch WebRTC ICE/TURN server configuration
+ *     responses:
+ *       200: { description: ICE servers fetched successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /calls/{callId}/telemetry:
+ *   post:
+ *     tags: [Calls]
+ *     operationId: submitCallQualityTelemetry
+ *     summary: Submit WebRTC call quality telemetry
+ *     parameters:
+ *       - in: path
+ *         name: callId
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             additionalProperties: true
+ *             properties:
+ *               kind: { type: string, enum: [direct, group], default: direct }
+ *     responses:
+ *       200: { description: Call quality telemetry recorded }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /calls/mark-seen:
+ *   patch:
+ *     tags: [Calls]
+ *     operationId: markMissedCallsSeen
+ *     summary: Mark missed calls as seen
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               callerId: { type: string }
+ *               callIds: { type: array, items: { type: string } }
+ *     responses:
+ *       200: { description: Missed calls marked as seen successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /calls/missed/seen:
+ *   patch:
+ *     tags: [Calls]
+ *     operationId: markMissedCallsSeenAlias
+ *     summary: Mark missed calls as seen (alias)
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               callerId: { type: string }
+ *               callIds: { type: array, items: { type: string } }
+ *     responses:
+ *       200: { description: Missed calls marked as seen successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /calls/translate:
+ *   post:
+ *     tags: [Calls]
+ *     operationId: translateCallCaption
+ *     summary: Translate live call caption text
+ *     description: Requires callsEnabled and aiAssistantEnabled feature flags.
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [text]
+ *             properties:
+ *               text: { type: string }
+ *               sourceLang: { type: string }
+ *               targetLang: { type: string }
+ *     responses:
+ *       200: { description: Caption translated successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
  */
 export {};

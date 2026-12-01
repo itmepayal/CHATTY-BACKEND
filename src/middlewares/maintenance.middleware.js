@@ -8,11 +8,6 @@ import { getPlatformSettings } from "../modules/admin/settings/settings.service.
  */
 export const MAINTENANCE_EXEMPT_PREFIXES = Object.freeze([
   "/health",
-  "/healthz",
-  "/ready",
-  "/readyz",
-  "/live",
-  "/livez",
   "/admin",
   "/settings/public",
   "/auth/logout",

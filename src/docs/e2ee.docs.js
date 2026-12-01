@@ -1,9 +1,5 @@
 /**
  * @openapi
- * tags:
- *   name: E2EE
- *   description: Multi-device End-to-End Encryption key backup, restoration, and public key discovery
- *
  * components:
  *   schemas:
  *     ECPublicJwk:
@@ -173,4 +169,271 @@
  *     responses:
  *       200:
  *         description: List of user public keys
+ *
+ * /e2ee/public-key/{id}:
+ *   get:
+ *     tags: [E2EE]
+ *     operationId: getE2eePublicKey
+ *     summary: Fetch public key of a specific user
+ *     parameters:
+ *       - $ref: '#/components/parameters/UserId'
+ *     responses:
+ *       200: { description: Public key retrieved successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /e2ee/public-keys:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: getE2eePublicKeysBatch
+ *     summary: Batch fetch public keys for multiple users
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [userIds]
+ *             properties:
+ *               userIds:
+ *                 type: array
+ *                 minItems: 1
+ *                 items: { type: string }
+ *     responses:
+ *       200: { description: Public keys retrieved successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       429: { $ref: '#/components/responses/TooManyRequests' }
+ *
+ * /e2ee/devices:
+ *   get:
+ *     tags: [E2EE]
+ *     operationId: getE2eeDevices
+ *     summary: List registered E2EE devices for current user
+ *     parameters:
+ *       - in: query
+ *         name: includeRevoked
+ *         schema: { type: string, enum: ["true", "false"] }
+ *     responses:
+ *       200: { description: Devices retrieved successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: registerE2eeDevice
+ *     summary: Register a new E2EE device public key
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [deviceId, publicKey]
+ *             properties:
+ *               deviceId: { type: string, minLength: 1, maxLength: 128 }
+ *               publicKey: { $ref: '#/components/schemas/ECPublicJwk' }
+ *               deviceName: { type: string, maxLength: 100 }
+ *     responses:
+ *       201: { description: Device key registered successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       429: { $ref: '#/components/responses/TooManyRequests' }
+ *
+ * /e2ee/devices/heartbeat:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: heartbeatE2eeDevice
+ *     summary: Update device last-seen heartbeat
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [deviceId]
+ *             properties:
+ *               deviceId: { type: string, minLength: 1, maxLength: 128 }
+ *     responses:
+ *       200: { description: Device heartbeat updated successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /e2ee/devices/{deviceId}:
+ *   delete:
+ *     tags: [E2EE]
+ *     operationId: revokeE2eeDevice
+ *     summary: Revoke a registered E2EE device
+ *     parameters:
+ *       - in: path
+ *         name: deviceId
+ *         required: true
+ *         schema: { type: string, maxLength: 128 }
+ *     responses:
+ *       200: { description: Device revoked successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /e2ee/devices/rotate:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: rotateE2eeDeviceKey
+ *     summary: Rotate a device's E2EE public key
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [deviceId, newPublicKey]
+ *             properties:
+ *               deviceId: { type: string, minLength: 1, maxLength: 128 }
+ *               newPublicKey: { $ref: '#/components/schemas/ECPublicJwk' }
+ *               deviceName: { type: string, maxLength: 100 }
+ *     responses:
+ *       200: { description: Device key rotated successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /e2ee/devices/public-keys:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: getE2eeDevicesPublicKeys
+ *     summary: Batch fetch active device public keys for multiple users
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [userIds]
+ *             properties:
+ *               userIds:
+ *                 type: array
+ *                 minItems: 1
+ *                 items: { type: string }
+ *     responses:
+ *       200: { description: Device public keys retrieved successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       429: { $ref: '#/components/responses/TooManyRequests' }
+ *
+ * /messages/e2ee/devices/public-keys:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: getMessagesE2eeDevicesPublicKeys
+ *     summary: Batch fetch active device public keys for multiple users (messages alias)
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [userIds]
+ *             properties:
+ *               userIds:
+ *                 type: array
+ *                 minItems: 1
+ *                 items: { type: string }
+ *     responses:
+ *       200: { description: Device public keys retrieved successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       429: { $ref: '#/components/responses/TooManyRequests' }
+ *
+ * /e2ee/devices/link/request:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: requestE2eeDeviceLink
+ *     summary: Request a new device linking session
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [ephemeralPublicKey, deviceId]
+ *             properties:
+ *               ephemeralPublicKey: { $ref: '#/components/schemas/ECPublicJwk' }
+ *               deviceId: { type: string, minLength: 1, maxLength: 128 }
+ *               deviceName: { type: string, maxLength: 100 }
+ *     responses:
+ *       201: { description: Device linking session created successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /e2ee/devices/link/status/{linkSessionId}:
+ *   get:
+ *     tags: [E2EE]
+ *     operationId: getE2eeDeviceLinkStatus
+ *     summary: Poll status of a device linking session
+ *     parameters:
+ *       - in: path
+ *         name: linkSessionId
+ *         required: true
+ *         schema: { type: string, maxLength: 128 }
+ *     responses:
+ *       200: { description: Device linking session status retrieved successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /e2ee/devices/link/pin/{linkingPin}:
+ *   get:
+ *     tags: [E2EE]
+ *     operationId: lookupE2eePendingLinkSession
+ *     summary: Lookup a pending device linking session by PIN
+ *     parameters:
+ *       - in: path
+ *         name: linkingPin
+ *         required: true
+ *         schema: { type: string, maxLength: 20 }
+ *     responses:
+ *       200: { description: Pending device linking session retrieved successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /e2ee/devices/link/approve:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: approveE2eeDeviceLink
+ *     summary: Approve a pending device linking session with encrypted key payload
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [encryptedPayload, approverDeviceId]
+ *             properties:
+ *               linkSessionId: { type: string }
+ *               linkingPin: { type: string }
+ *               approverDeviceId: { type: string }
+ *               encryptedPayload:
+ *                 type: object
+ *                 required: [ciphertext, iv]
+ *                 properties:
+ *                   ciphertext: { type: string }
+ *                   iv: { type: string }
+ *                   approverDeviceId: { type: string }
+ *     responses:
+ *       200: { description: Device linking session approved successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /e2ee/devices/link/{linkSessionId}:
+ *   delete:
+ *     tags: [E2EE]
+ *     operationId: cancelE2eeDeviceLink
+ *     summary: Cancel a pending device linking session
+ *     parameters:
+ *       - in: path
+ *         name: linkSessionId
+ *         required: true
+ *         schema: { type: string, maxLength: 128 }
+ *     responses:
+ *       200: { description: Device linking session cancelled successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
  */
+export {};

@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { healthCheckHandler } from "./health.handler.js";
 import authRoutes from "../modules/auth/routes/auth.routes.js";
 import userRoutes from "../modules/users/routes/user.routes.js";
 import messageRoutes from "../modules/messaging/routes/message.routes.js";
@@ -25,9 +26,7 @@ import landingContentRoutes from "../modules/landing/landing-content.routes.js";
 
 const router = Router();
 
-router.get(["/health", "/healthz", "/live", "/livez", "/ready", "/readyz"], (req, res) => {
-  res.status(200).json({ ok: true, status: "ok", timestamp: new Date().toISOString() });
-});
+router.get("/health", healthCheckHandler);
 
 router.get("/settings/public", getPublicPlatformSettings);
 router.use("/landing", landingContentRoutes);
@@ -47,14 +46,11 @@ router.use("/ai", aiRoutes);
 router.use("/tasks", taskRoutes);
 router.use("/reminders", reminderRoutes);
 router.use("/calls", callRoutes);
-router.use("/v1/calls", callRoutes);
 router.use("/group-calls", groupCallRoutes);
 router.use("/contacts", contactRoutes);
 router.use("/gifts", giftRoutes);
 router.use("/stories", storyRoutes);
 router.use("/badges", badgeRoutes);
-router.use("/v1/badges", badgeRoutes);
-router.use("/v1/users", userRoutes);
 router.use("/stickers", stickerRoutes);
 router.use("/admin", adminRoutes);
 

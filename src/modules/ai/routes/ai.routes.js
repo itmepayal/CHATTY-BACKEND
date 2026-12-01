@@ -81,7 +81,6 @@ router.post("/productivity/reminders", aiController.suggestReminders);
 router.post("/productivity/calendar", aiController.extractCalendar);
 router.get("/productivity/digest", aiController.getDailyDigest);
 router.get("/daily-brief", aiController.getDailyBrief);
-router.post("/productivity/search", aiController.naturalLanguageSearch);
 
 /* 4. Security & Moderation */
 router.post("/security/spam", aiController.checkSpam);

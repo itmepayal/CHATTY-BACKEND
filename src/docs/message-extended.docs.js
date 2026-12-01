@@ -391,6 +391,32 @@
  *         $ref: '#/components/responses/Unauthorized'
  *
  * /messages/scheduled/{scheduleId}:
+ *   patch:
+ *     tags: [Messages]
+ *     operationId: updateScheduled
+ *     summary: Update a pending scheduled message
+ *     parameters:
+ *       - in: path
+ *         name: scheduleId
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               text: { type: string, maxLength: 4000 }
+ *               scheduledFor: { type: string, format: date-time }
+ *               encrypted: { type: boolean }
+ *               e2ee: { type: boolean }
+ *               iv: { type: string }
+ *     responses:
+ *       200: { description: Scheduled message updated }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
  *   delete:
  *     tags: [Messages]
  *     operationId: cancelScheduled
@@ -427,6 +453,267 @@
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/ErrorResponse'
+ *
+ * /messages/scheduled/{scheduleId}/send-now:
+ *   post:
+ *     tags: [Messages]
+ *     operationId: sendScheduledNow
+ *     summary: Immediately dispatch a pending scheduled message
+ *     parameters:
+ *       - in: path
+ *         name: scheduleId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Scheduled message sent immediately }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /messages/scheduled/{scheduleId}/send:
+ *   post:
+ *     tags: [Messages]
+ *     operationId: sendScheduledNowAlias
+ *     summary: Immediately dispatch a pending scheduled message (alias)
+ *     parameters:
+ *       - in: path
+ *         name: scheduleId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Scheduled message sent immediately }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /messages/polls:
+ *   post:
+ *     tags: [Messages]
+ *     operationId: createPoll
+ *     summary: Create a poll in a direct or group chat
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [question, options]
+ *             properties:
+ *               receiverId: { type: string }
+ *               groupId: { type: string }
+ *               targetId: { type: string }
+ *               isGroup: { type: boolean, default: false }
+ *               question: { type: string, maxLength: 500 }
+ *               options:
+ *                 type: array
+ *                 minItems: 2
+ *                 maxItems: 10
+ *                 items: { type: string }
+ *               isAnonymous: { type: boolean, default: false }
+ *               allowMultipleAnswers: { type: boolean, default: false }
+ *               canChangeVote: { type: boolean, default: true }
+ *               expiresAt: { type: string, format: date-time, nullable: true }
+ *     responses:
+ *       201: { description: Poll created successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /messages/{messageId}/poll/vote:
+ *   post:
+ *     tags: [Messages]
+ *     operationId: castPollVote
+ *     summary: Cast or change a vote on a poll
+ *     parameters:
+ *       - $ref: '#/components/parameters/MessageId'
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               optionIds: { type: array, items: { type: string } }
+ *               optionId: { type: string }
+ *               isGroup: { type: boolean }
+ *               groupId: { type: string }
+ *     responses:
+ *       200: { description: Vote cast successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /messages/{messageId}/poll/close:
+ *   post:
+ *     tags: [Messages]
+ *     operationId: closePoll
+ *     summary: Close an active poll
+ *     parameters:
+ *       - $ref: '#/components/parameters/MessageId'
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               isGroup: { type: boolean }
+ *               groupId: { type: string }
+ *     responses:
+ *       200: { description: Poll closed }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /messages/{messageId}/poll/end:
+ *   post:
+ *     tags: [Messages]
+ *     operationId: endPollAlias
+ *     summary: Close an active poll (alias)
+ *     parameters:
+ *       - $ref: '#/components/parameters/MessageId'
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               isGroup: { type: boolean }
+ *               groupId: { type: string }
+ *     responses:
+ *       200: { description: Poll closed }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /messages/{messageId}/poll:
+ *   get:
+ *     tags: [Messages]
+ *     operationId: getPollDetails
+ *     summary: Get poll details and voter breakdown
+ *     parameters:
+ *       - $ref: '#/components/parameters/MessageId'
+ *       - in: query
+ *         name: isGroup
+ *         schema: { type: string, enum: ["true", "false"] }
+ *       - in: query
+ *         name: groupId
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Poll details retrieved }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /messages/{messageId}/reactions:
+ *   post:
+ *     tags: [Messages]
+ *     operationId: toggleAdvancedReaction
+ *     summary: Toggle emoji reaction on a message (supports multi-reactions)
+ *     parameters:
+ *       - $ref: '#/components/parameters/MessageId'
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [emoji]
+ *             properties:
+ *               emoji: { type: string, maxLength: 32 }
+ *               allowMultiple: { type: boolean, default: false }
+ *               isGroup: { type: boolean }
+ *               groupId: { type: string }
+ *     responses:
+ *       200: { description: Reaction updated or removed }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *   get:
+ *     tags: [Messages]
+ *     operationId: getReactionDetails
+ *     summary: Get detailed reaction summary and users for a message
+ *     parameters:
+ *       - $ref: '#/components/parameters/MessageId'
+ *       - in: query
+ *         name: isGroup
+ *         schema: { type: string, enum: ["true", "false"] }
+ *       - in: query
+ *         name: groupId
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Reaction details retrieved }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /messages/{messageId}/thread:
+ *   get:
+ *     tags: [Messages]
+ *     operationId: getMessageThread
+ *     summary: Get thread replies for a message
+ *     parameters:
+ *       - $ref: '#/components/parameters/MessageId'
+ *       - $ref: '#/components/parameters/Page'
+ *       - $ref: '#/components/parameters/Limit'
+ *       - in: query
+ *         name: isGroup
+ *         schema: { type: string, enum: ["true", "false"] }
+ *       - in: query
+ *         name: groupId
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Thread retrieved }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *   post:
+ *     tags: [Messages]
+ *     operationId: sendMessageThreadReply
+ *     summary: Send a reply inside a message thread
+ *     parameters:
+ *       - $ref: '#/components/parameters/MessageId'
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               text: { type: string }
+ *               clientId: { type: string }
+ *               e2ee: { type: boolean }
+ *               encrypted: { type: boolean }
+ *               iv: { type: string }
+ *               keyEnvelopes: { type: array, items: { type: object } }
+ *               isGroup: { type: boolean }
+ *               groupId: { type: string }
+ *     responses:
+ *       201: { description: Thread reply sent }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /messages/{messageId}/view-once/open:
+ *   post:
+ *     tags: [Messages]
+ *     operationId: markViewOnceOpened
+ *     summary: Mark a view-once media message as opened (and expire media)
+ *     parameters:
+ *       - $ref: '#/components/parameters/MessageId'
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               isGroup: { type: boolean }
+ *               groupId: { type: string }
+ *     responses:
+ *       200: { description: View-once media marked opened }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
  *
  * /messages/disappearing/{id}:
  *   get:

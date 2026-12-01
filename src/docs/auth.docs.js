@@ -203,6 +203,30 @@
  *       429:
  *         $ref: '#/components/responses/TooManyRequests'
  *
+ * /auth/verify-password:
+ *   post:
+ *     tags: [Auth]
+ *     summary: Verify current account password
+ *     description: Limited to 5 requests per 15 minutes per IP. Used before sensitive account actions.
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [password]
+ *             properties:
+ *               password: { type: string }
+ *     responses:
+ *       200:
+ *         description: Password verified successfully
+ *       400:
+ *         $ref: '#/components/responses/BadRequest'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       429:
+ *         $ref: '#/components/responses/TooManyRequests'
+ *
  * /auth/forgot-password:
  *   post:
  *     tags: [Auth]
@@ -515,6 +539,32 @@
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/ErrorResponse'
+ *       429:
+ *         $ref: '#/components/responses/TooManyRequests'
+ *
+ * /auth/2fa/enroll-admin-mfa:
+ *   post:
+ *     tags: [Auth]
+ *     summary: Complete mandatory admin MFA enrollment during login
+ *     description: Public. Exchanges an enrollmentToken (from /auth/login when mfaEnrollmentRequired is true) and a 6-digit TOTP code for session tokens and recovery codes. Limited to 10 requests per 15 minutes.
+ *     security: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [enrollmentToken, code]
+ *             properties:
+ *               enrollmentToken: { type: string }
+ *               code: { type: string, example: "123456" }
+ *     responses:
+ *       200:
+ *         description: Mandatory administrator MFA enrolled and verified
+ *       400:
+ *         $ref: '#/components/responses/BadRequest'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
  *       429:
  *         $ref: '#/components/responses/TooManyRequests'
  *

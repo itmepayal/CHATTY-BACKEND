@@ -27,14 +27,14 @@
  *             accuracy: { type: number, nullable: true }
  *             updatedAt: { type: string, format: date-time }
  *
- * /groups/{groupId}/archive:
+ * /groups/{id}/archive:
  *   put:
  *     tags: [Groups]
  *     operationId: archiveGroup
  *     summary: Archive a group
  *     description: Archives the group for the current user only. Other members are not affected. Rate limited to 20 changes per minute per user.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     responses:
  *       200:
  *         description: Group archived
@@ -62,7 +62,7 @@
  *     summary: Unarchive a group
  *     description: Removes the archived status for the current user only.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     responses:
  *       200:
  *         description: Group unarchived
@@ -85,7 +85,7 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/keys:
+ * /groups/{id}/keys:
  *   get:
  *     tags: [Groups]
  *     operationId: getMyGroupKeys
@@ -95,7 +95,7 @@
  *       key versions. Only members of the group can call this endpoint. Used by
  *       clients implementing E2EE group messaging.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     responses:
  *       200:
  *         description: Group keys fetched
@@ -126,7 +126,7 @@
  *       only write keys for members who need them. Rate limited to 20 writes per
  *       minute per user.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     requestBody:
  *       required: true
  *       content:
@@ -173,7 +173,7 @@
  *       429:
  *         $ref: '#/components/responses/TooManyRequests'
  *
- * /groups/{groupId}/keys/pending:
+ * /groups/{id}/keys/pending:
  *   get:
  *     tags: [Groups]
  *     operationId: getPendingKeyMembers
@@ -183,7 +183,7 @@
  *       for the latest key version. Used by admins to discover which members
  *       still need keys distributed to them.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     responses:
  *       200:
  *         description: Pending key members (or note that group is not encrypted)
@@ -214,7 +214,7 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/location:
+ * /groups/{id}/location:
  *   post:
  *     tags: [Location]
  *     operationId: startGroupShare
@@ -224,7 +224,7 @@
  *       with auto-expiry). Rate limited to 20 requests per minute per user.
  *       Duplicate clientId protection is applied.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     requestBody:
  *       required: true
  *       content:
@@ -268,14 +268,14 @@
  *       429:
  *         $ref: '#/components/responses/TooManyRequests'
  *
- * /groups/{groupId}/location/active:
+ * /groups/{id}/location/active:
  *   get:
  *     tags: [Location]
  *     operationId: getActiveGroupShares
  *     summary: Get active live location shares in a group
  *     description: Returns two lists - the current user's active shares in this group (`mine`) and all other active shares visible to this user in the group (`inGroup`), excluding shares from blocked users.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     responses:
  *       200:
  *         description: Active group location shares
@@ -304,7 +304,7 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/location/{shareId}:
+ * /groups/{id}/location/{shareId}:
  *   patch:
  *     tags: [Location]
  *     operationId: updateGroupShare
@@ -314,7 +314,7 @@
  *       arriving more frequently than every 2 seconds are silently skipped to
  *       prevent flooding. Emits a `group:location:update` Socket.IO event.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *       - in: path
  *         name: shareId
  *         required: true
@@ -361,14 +361,14 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/location/{shareId}/stop:
+ * /groups/{id}/location/{shareId}/stop:
  *   post:
  *     tags: [Location]
  *     operationId: stopGroupShare
  *     summary: Stop an active group live location share
  *     description: Stops a group live location session started by the current user. Emits `group:location:ended` to all group members. Rate limited to 20 requests per minute per user.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *       - in: path
  *         name: shareId
  *         required: true
@@ -396,5 +396,355 @@
  *         $ref: '#/components/responses/NotFound'
  *       429:
  *         $ref: '#/components/responses/TooManyRequests'
+ *
+ * /groups/invites/my:
+ *   get:
+ *     tags: [Groups]
+ *     operationId: getMyGroupInvites
+ *     summary: Get pending group invitations for current user
+ *     responses:
+ *       200: { description: Pending group invitations retrieved }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /groups/invites/{inviteId}/accept:
+ *   post:
+ *     tags: [Groups]
+ *     operationId: acceptGroupInvite
+ *     summary: Accept a group invitation
+ *     parameters:
+ *       - in: path
+ *         name: inviteId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Joined group successfully via invitation }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /groups/invites/{inviteId}/decline:
+ *   post:
+ *     tags: [Groups]
+ *     operationId: declineGroupInvite
+ *     summary: Decline a group invitation
+ *     parameters:
+ *       - in: path
+ *         name: inviteId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Group invitation declined }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /groups/{id}/invites:
+ *   post:
+ *     tags: [Groups]
+ *     operationId: createGroupInvite
+ *     summary: Invite a user to a group
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [userId]
+ *             properties:
+ *               userId: { type: string }
+ *     responses:
+ *       201: { description: Group invitation sent successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /groups/{id}/messages/count:
+ *   get:
+ *     tags: [Groups]
+ *     operationId: getGroupMessageCount
+ *     summary: Get total visible message count for a group
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *     responses:
+ *       200: { description: Group message count fetched }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /groups/{id}/messages/pinned:
+ *   get:
+ *     tags: [Groups]
+ *     operationId: getPinnedGroupMessages
+ *     summary: Get pinned messages in a group
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *     responses:
+ *       200: { description: Pinned messages fetched successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *
+ * /groups/{id}/messages/{messageId}/me:
+ *   delete:
+ *     tags: [Groups]
+ *     operationId: deleteGroupMessageForMe
+ *     summary: Delete a group message for current user only
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *     responses:
+ *       200: { description: Message deleted for you }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /groups/{id}/messages/{messageId}/pin:
+ *   patch:
+ *     tags: [Groups]
+ *     operationId: togglePinGroupMessage
+ *     summary: Pin or unpin a group message
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *     responses:
+ *       200: { description: Message pin status toggled }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /groups/{id}/messages/{messageId}/star:
+ *   patch:
+ *     tags: [Groups]
+ *     operationId: toggleStarGroupMessage
+ *     summary: Star or unstar a group message
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *     responses:
+ *       200: { description: Message star status toggled }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /groups/{id}/messages/{messageId}/reactions:
+ *   post:
+ *     tags: [Groups]
+ *     operationId: toggleGroupMessageReaction
+ *     summary: Toggle emoji reaction on a group message
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [emoji]
+ *             properties:
+ *               emoji: { type: string, maxLength: 32 }
+ *               allowMultiple: { type: boolean, default: false }
+ *     responses:
+ *       200: { description: Reaction updated or removed }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *   get:
+ *     tags: [Groups]
+ *     operationId: getGroupMessageReactionDetails
+ *     summary: Get detailed reaction summary for a group message
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *     responses:
+ *       200: { description: Reaction details retrieved }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *
+ * /groups/{id}/messages/{messageId}/thread:
+ *   get:
+ *     tags: [Groups]
+ *     operationId: getGroupMessageThread
+ *     summary: Get thread replies for a group message
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *       - $ref: '#/components/parameters/Page'
+ *       - $ref: '#/components/parameters/Limit'
+ *     responses:
+ *       200: { description: Thread retrieved }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *   post:
+ *     tags: [Groups]
+ *     operationId: sendGroupMessageThreadReply
+ *     summary: Send a reply inside a group message thread
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               text: { type: string }
+ *               clientId: { type: string }
+ *               e2ee: { type: boolean }
+ *               encrypted: { type: boolean }
+ *               iv: { type: string }
+ *               keyVersion: { type: integer }
+ *     responses:
+ *       201: { description: Thread reply sent }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *
+ * /groups/{id}/polls:
+ *   post:
+ *     tags: [Groups]
+ *     operationId: createGroupPoll
+ *     summary: Create a poll in a group
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [question, options]
+ *             properties:
+ *               question: { type: string, maxLength: 500 }
+ *               options: { type: array, minItems: 2, maxItems: 10, items: { type: string } }
+ *               isAnonymous: { type: boolean, default: false }
+ *               allowMultipleAnswers: { type: boolean, default: false }
+ *               canChangeVote: { type: boolean, default: true }
+ *               expiresAt: { type: string, format: date-time, nullable: true }
+ *     responses:
+ *       201: { description: Poll created successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *
+ * /groups/{id}/messages/{messageId}/poll/vote:
+ *   post:
+ *     tags: [Groups]
+ *     operationId: castGroupPollVote
+ *     summary: Cast or change a vote on a group poll
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               optionIds: { type: array, items: { type: string } }
+ *               optionId: { type: string }
+ *     responses:
+ *       200: { description: Vote cast successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *
+ * /groups/{id}/messages/{messageId}/poll/close:
+ *   post:
+ *     tags: [Groups]
+ *     operationId: closeGroupPoll
+ *     summary: Close an active group poll (creator or group admin)
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *     responses:
+ *       200: { description: Poll closed }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /groups/{id}/messages/{messageId}/poll:
+ *   get:
+ *     tags: [Groups]
+ *     operationId: getGroupPollDetails
+ *     summary: Get group poll details and voter breakdown
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *     responses:
+ *       200: { description: Poll details retrieved }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /groups/{id}/disappearing:
+ *   patch:
+ *     tags: [Groups]
+ *     operationId: setGroupDisappearing
+ *     summary: Set disappearing messages timer for a group (admins only)
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [seconds]
+ *             properties:
+ *               seconds: { type: integer, minimum: 0, example: 86400 }
+ *     responses:
+ *       200: { description: Group disappearing messages setting updated }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *
+ * /groups/{id}/messages/{messageId}/view-once/open:
+ *   post:
+ *     tags: [Groups]
+ *     operationId: markGroupViewOnceOpened
+ *     summary: Mark a view-once media message in a group as opened
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *       - $ref: '#/components/parameters/MessageId'
+ *     responses:
+ *       200: { description: View-once media marked opened }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /groups/{id}/schedule:
+ *   post:
+ *     tags: [Groups]
+ *     operationId: scheduleGroupMessage
+ *     summary: Schedule a message to be sent to a group later
+ *     parameters:
+ *       - $ref: '#/components/parameters/GroupPathId'
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [text, scheduledFor]
+ *             properties:
+ *               text: { type: string, maxLength: 4000 }
+ *               scheduledFor: { type: string, format: date-time }
+ *               timezone: { type: string, default: UTC }
+ *               encrypted: { type: boolean }
+ *               e2ee: { type: boolean }
+ *               iv: { type: string }
+ *               groupKeyVersion: { type: integer }
+ *               clientRequestId: { type: string }
+ *     responses:
+ *       201: { description: Message scheduled }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       429: { $ref: '#/components/responses/TooManyRequests' }
  */
 export {};
