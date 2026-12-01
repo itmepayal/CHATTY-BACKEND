@@ -5,7 +5,14 @@ import {
   findActiveSessionsForUser,
   revokeOtherActiveSessions,
 } from "../repositories/session.repository.js";
-import { parseDevice, sanitizeIp } from "../../../shared/utils/device-info.js";
+import {
+  resolveDeviceMetadata,
+  sanitizeIp,
+} from "../../../shared/utils/device-info.js";
+import {
+  LOCATION_UNAVAILABLE,
+  resolveIpLocation,
+} from "../../../shared/utils/ip-geolocation.js";
 import { sendLoginAlertEmail } from "../../../infrastructure/email/email-service.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { StatusCodes } from "http-status-codes";
@@ -19,16 +26,26 @@ import * as notificationService from "../../notifications/services/notification.
 
 export const createLoginSession = async (
   user,
-  { userAgent, ip, mfaVerifiedAt = null, adminAuthorizationVersion = null } = {},
+  {
+    userAgent,
+    ip,
+    clientDevice = null,
+    mfaVerifiedAt = null,
+    adminAuthorizationVersion = null,
+  } = {},
 ) => {
-  const deviceInfo = parseDevice(userAgent);
+  const deviceInfo = resolveDeviceMetadata({ userAgent, clientDevice });
   const rawIp = ip;
+  const location = await resolveIpLocation(rawIp).catch(
+    () => LOCATION_UNAVAILABLE,
+  );
+  const maskedIp = rawIp ? sanitizeIp(rawIp) : "Unknown";
 
   const session = await createSession({
     userId: user._id,
     device: deviceInfo,
-    ip: sanitizeIp(rawIp),
-    location: "Location unavailable",
+    ip: maskedIp,
+    location,
     ...(mfaVerifiedAt ? { mfaVerifiedAt } : {}),
     ...(adminAuthorizationVersion !== null && adminAuthorizationVersion !== undefined
       ? { adminAuthorizationVersion }
@@ -48,7 +65,7 @@ export const createLoginSession = async (
     });
     sendLoginAlertEmail(user.email, {
       deviceLabel: deviceInfo.label,
-      location: "Location unavailable",
+      location,
       time,
     }).catch(() => {});
   }
@@ -59,12 +76,13 @@ export const createLoginSession = async (
       category: "security",
       type: "security_new_device",
       title: "New Device Login",
-      body: `Logged in from ${deviceInfo.label || "a new device"}`,
+      body: `Logged in from ${deviceInfo.label || "a device"}`,
       priority: "critical",
       data: {
         sessionId: String(session._id),
         device: deviceInfo.label,
-        ip: sanitizeIp(rawIp),
+        ip: maskedIp,
+        location,
       },
     })
     .catch(() => {});
@@ -72,20 +90,71 @@ export const createLoginSession = async (
   return { accessToken, refreshToken, deviceInfo };
 };
 
-const formatSession = (session, currentSessionId) => ({
-  id: session._id,
-  device: session.device?.label || "Unknown device",
-  browser: session.device?.browser || "Unknown browser",
-  os: session.device?.os || "Unknown OS",
-  deviceType: session.device?.type || "desktop",
-  location: session.location || "Location unavailable",
-  lastActivity: session.lastActivity,
-  createdAt: session.createdAt,
-  lastActiveLabel: formatDistanceToNow(session.lastActivity),
-  current: currentSessionId
-    ? String(session._id) === String(currentSessionId)
-    : false,
-});
+const cleanDisplayField = (value, unknownPattern) => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (unknownPattern instanceof RegExp && unknownPattern.test(trimmed)) return null;
+  if (typeof unknownPattern === "string" && trimmed.toLowerCase() === unknownPattern.toLowerCase()) {
+    return null;
+  }
+  return trimmed;
+};
+
+const formatSession = (session, currentSessionId) => {
+  const d = session.device || {};
+  const label = cleanDisplayField(d.deviceName || d.label, /^unknown(\s+device)?$/i);
+  const browser = cleanDisplayField(d.browser, /^unknown(\s+browser)?$/i);
+  const os = cleanDisplayField(d.os, /^unknown(\s+os)?$/i);
+  const manufacturer = cleanDisplayField(d.manufacturer);
+  const model = cleanDisplayField(d.model);
+  const osVersion = cleanDisplayField(d.osVersion);
+  const platform = cleanDisplayField(d.platform);
+  const appVersion = cleanDisplayField(d.appVersion);
+
+  const hasKnownDeviceData =
+    typeof d.metadataAvailable === "boolean"
+      ? d.metadataAvailable
+      : Boolean(label || browser || os || manufacturer || model || platform);
+
+  const deviceType = hasKnownDeviceData
+    ? cleanDisplayField(d.type)
+    : null;
+
+  const ipAddress =
+    typeof session.ip === "string" &&
+    session.ip.trim() &&
+    session.ip !== "Unknown"
+      ? session.ip.trim()
+      : null;
+
+  const location =
+    cleanDisplayField(session.location, /^unknown(\s+location)?$/i) ||
+    LOCATION_UNAVAILABLE;
+
+  return {
+    id: session._id,
+    device: hasKnownDeviceData ? label : null,
+    deviceName: hasKnownDeviceData ? label : null,
+    manufacturer,
+    model,
+    browser,
+    os,
+    osVersion,
+    platform,
+    appVersion,
+    deviceType,
+    metadataAvailable: hasKnownDeviceData,
+    ipAddress,
+    location,
+    lastActivity: session.lastActivity,
+    createdAt: session.createdAt,
+    lastActiveLabel: formatDistanceToNow(session.lastActivity),
+    current: currentSessionId
+      ? String(session._id) === String(currentSessionId)
+      : false,
+  };
+};
 
 const emitSessionEvent = (userId, event, payload) => {
   io.to(String(userId)).emit(event, payload);

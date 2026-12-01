@@ -9,6 +9,7 @@ import Contact from "../../modules/contacts/models/contact.model.js";
 import Session from "../../modules/auth/models/session.model.js";
 import { accessToken as accessTokenSecret } from "../../modules/auth/constants/auth.constants.js";
 import { corsOriginValidator } from "../../shared/constants/app.constants.js";
+import httpCorsOptions from "../../config/http-cors.config.js";
 import {
   BLOCK_CACHE_TTL_MS,
   SOCKET_THROTTLE_MS,
@@ -36,7 +37,8 @@ const io = new Server(server, {
   cors: {
     origin: corsOriginValidator,
     credentials: true,
-    methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    methods: httpCorsOptions.methods,
+    allowedHeaders: httpCorsOptions.allowedHeaders,
   },
   transports: ["websocket", "polling"],
   pingTimeout: 60000,

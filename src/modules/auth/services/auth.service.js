@@ -42,6 +42,7 @@ export const register = async ({
   file,
   userAgent,
   ip,
+  clientDevice = null,
 }) => {
   const platformSettings = await getPlatformSettings({
     fresh: true,
@@ -102,7 +103,11 @@ export const register = async ({
       },
     });
 
-    sessionResult = await createLoginSession(user, { userAgent, ip });
+    sessionResult = await createLoginSession(user, {
+      userAgent,
+      ip,
+      clientDevice,
+    });
     emitAdminEvent("admin:users", "admin:user:registered", {
       userId: String(user._id),
       username: user.username,
@@ -132,7 +137,13 @@ export const register = async ({
   };
 };
 
-export const login = async ({ email, password, userAgent, ip }) => {
+export const login = async ({
+  email,
+  password,
+  userAgent,
+  ip,
+  clientDevice = null,
+}) => {
   const normalisedEmail = normalizeEmail(email);
   validateLoginInput({ email: normalisedEmail, password });
 
@@ -201,6 +212,7 @@ export const login = async ({ email, password, userAgent, ip }) => {
     const { accessToken, refreshToken } = await createLoginSession(user, {
       userAgent,
       ip,
+      clientDevice,
       adminAuthorizationVersion: user.adminAuthorizationVersion ?? 0,
     });
     await user
@@ -227,6 +239,7 @@ export const login = async ({ email, password, userAgent, ip }) => {
   const { accessToken, refreshToken } = await createLoginSession(user, {
     userAgent,
     ip,
+    clientDevice,
   });
 
   await user.updateOne({ $set: { lastLoginAt: new Date() } }).catch(() => {});

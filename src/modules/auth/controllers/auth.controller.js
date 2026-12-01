@@ -30,6 +30,7 @@ const FORBIDDEN_REGISTER_FIELDS = [
 const sessionContext = (req) => ({
   userAgent: req.headers["user-agent"],
   ip: getIp(req),
+  clientDevice: req.body?.device ?? null,
 });
 
 export const registerUser = asyncHandler(async (req, res) => {
@@ -192,7 +193,15 @@ export const changePassword = asyncHandler(async (req, res) => {
     confirmPassword: req.body.confirmPassword,
   });
 
-  return new ApiResponse(StatusCodes.OK, null, result.message).send(res);
+  if (result.token?.accessToken && result.token?.refreshToken) {
+    setAuthCookies(res, result.token.accessToken, result.token.refreshToken);
+  }
+
+  return new ApiResponse(
+    StatusCodes.OK,
+    result.token ? { token: result.token } : null,
+    result.message,
+  ).send(res);
 });
 
 export const verifyPassword = asyncHandler(async (req, res) => {

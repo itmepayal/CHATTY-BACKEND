@@ -138,7 +138,15 @@ export const changePassword = async ({
   user.lockEpoch = (user.lockEpoch || 0) + 1;
   await user.save();
 
+  let replacementToken = null;
+  const tokenVer = user.tokenVersion ?? 0;
+
   if (currentSessionId) {
+    const activeSession = await sessionRepository.findOwnedSession(
+      user._id,
+      currentSessionId,
+    );
+
     await sessionRepository
       .revokeOthersForUser(user._id, currentSessionId)
       .catch(() => {});
@@ -147,6 +155,27 @@ export const changePassword = async ({
       keepSessionId: currentSessionId,
     });
     await disconnectOtherUserSessions(user._id, currentSessionId);
+
+    if (
+      activeSession &&
+      !activeSession.revoked &&
+      activeSession.expiresAt > new Date()
+    ) {
+      await sessionRepository.touchSession(currentSessionId).catch(() => {});
+      replacementToken = {
+        accessToken: user.generateAccessToken(currentSessionId, tokenVer),
+        refreshToken: user.generateRefreshToken(currentSessionId, tokenVer),
+      };
+    }
+  } else {
+    await sessionRepository.revokeAllForUser(user._id).catch(() => {});
+    io.to(String(user._id)).emit("session:revoke-others", {
+      keepSessionId: null,
+    });
+    replacementToken = {
+      accessToken: user.generateAccessToken(null, tokenVer),
+      refreshToken: user.generateRefreshToken(null, tokenVer),
+    };
   }
 
   notificationService
@@ -161,7 +190,10 @@ export const changePassword = async ({
     })
     .catch(() => {});
 
-  return { message: AUTH_MESSAGES.PASSWORD_CHANGED };
+  return {
+    message: AUTH_MESSAGES.PASSWORD_CHANGED,
+    token: replacementToken,
+  };
 };
 
 export const verifyPassword = async ({ userId, password }) => {

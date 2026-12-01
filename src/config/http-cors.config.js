@@ -4,6 +4,7 @@ export const httpCorsOptions = Object.freeze({
   origin: corsOriginValidator,
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  optionsSuccessStatus: 204,
   allowedHeaders: [
     "content-type",
     "authorization",

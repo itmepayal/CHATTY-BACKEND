@@ -37,6 +37,7 @@ export const verifyLogin2FA = asyncHandler(async (req, res) => {
       useRecoveryCode: req.body.useRecoveryCode,
       userAgent: req.headers["user-agent"],
       ip: getIp(req),
+      clientDevice: req.body?.device ?? null,
     });
 
   setAuthCookies(res, accessToken, refreshToken);
@@ -59,6 +60,7 @@ export const enrollAdminMfa = asyncHandler(async (req, res) => {
       code: req.body.code,
       userAgent: req.headers["user-agent"],
       ip: getIp(req),
+      clientDevice: req.body?.device ?? null,
     });
 
   setAuthCookies(res, accessToken, refreshToken);

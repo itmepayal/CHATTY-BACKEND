@@ -122,6 +122,7 @@ export const verifyLogin2FA = async ({
   useRecoveryCode,
   userAgent,
   ip,
+  clientDevice = null,
   req = null,
 }) => {
   validate2FAVerifyLoginInput({ challengeToken, code });
@@ -225,6 +226,7 @@ export const verifyLogin2FA = async ({
   const { accessToken, refreshToken } = await createLoginSession(user, {
     userAgent,
     ip,
+    clientDevice,
     mfaVerifiedAt: now,
     adminAuthorizationVersion: user.adminAuthorizationVersion ?? 0,
   });
@@ -286,6 +288,7 @@ export const completeAdminMfaEnrollment = async ({
   code,
   userAgent,
   ip,
+  clientDevice = null,
   req = null,
 }) => {
   validate2FAVerifyLoginInput({ challengeToken: enrollmentToken, code });
@@ -365,6 +368,7 @@ export const completeAdminMfaEnrollment = async ({
   const { accessToken, refreshToken } = await createLoginSession(user, {
     userAgent,
     ip,
+    clientDevice,
     mfaVerifiedAt: now,
     adminAuthorizationVersion: user.adminAuthorizationVersion ?? 0,
   });
