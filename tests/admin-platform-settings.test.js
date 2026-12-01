@@ -369,13 +369,18 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
         .expect(503);
       assert.equal(publicApiBlocked.body.code, "MAINTENANCE_MODE");
 
-      // Exempt health, readiness, liveness, /settings/public, /admin/* continue working
-      await request(app).get("/health").expect(200);
-      await request(app).get("/ready").expect(200);
-      await request(app).get("/live").expect(200);
-      await request(app).get("/api/v1/health").expect(200);
-      await request(app).get("/api/v1/ready").expect(200);
-      await request(app).get("/api/v1/live").expect(200);
+      // Exempt /health, /settings/public, /admin/* continue working; removed root probes return 404
+      const rootHealth = await request(app).get("/health").expect(200);
+      assert.equal(rootHealth.body.status, "ok");
+      const apiHealth = await request(app).get("/api/v1/health").expect(200);
+      assert.equal(apiHealth.body.status, "ok");
+      for (const removedRootProbe of ["/healthz", "/live", "/livez", "/ready", "/readyz"]) {
+        await request(app).get(removedRootProbe).expect(404);
+      }
+      // Removed probes under /api/v1 are no longer maintenance-exempt -> 503 during maintenance
+      for (const removedApiProbe of ["/api/v1/healthz", "/api/v1/live", "/api/v1/livez", "/api/v1/ready", "/api/v1/readyz"]) {
+        await request(app).get(removedApiProbe).expect(503);
+      }
       const pubMaint = await request(app).get("/api/v1/settings/public").expect(200);
       assert.equal(pubMaint.body.data.settings.maintenanceMode, true);
 
@@ -434,6 +439,10 @@ test("Enterprise Platform Settings Full Stack Integration Suite", async (t) => {
         .get("/api/v1/stories/feed")
         .set("Authorization", `Bearer ${charlie.accessToken}`)
         .expect(200);
+
+      for (const removedApiProbe of ["/api/v1/healthz", "/api/v1/live", "/api/v1/livez", "/api/v1/ready", "/api/v1/readyz"]) {
+        await request(app).get(removedApiProbe).expect(404);
+      }
 
       const reconnectUserSocket = (sessionObj) =>
         new Promise((resolve, reject) => {

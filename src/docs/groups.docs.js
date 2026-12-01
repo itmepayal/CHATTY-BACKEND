@@ -129,15 +129,14 @@
  *     summary: Create a group
  *     description: >
  *       You become the owner and an admin. Add at least one other member
- *       (a group can have up to 256 members). Blocked users can't be added.
- *       Path and avatar field name are assumed, so check your group route file.
+ *       (subject to platform maxGroupSize cap, default 256). Blocked users can't be added.
  *     requestBody:
  *       required: true
  *       content:
  *         multipart/form-data:
  *           schema:
  *             type: object
- *             required: [name, memberIds]
+ *             required: [name]
  *             properties:
  *               name:
  *                 type: string
@@ -146,11 +145,19 @@
  *                 example: Project Team
  *               memberIds:
  *                 type: string
- *                 description: JSON array of user ids, or a comma-separated list
+ *                 description: JSON array of user ids, or a comma-separated list (alias `members` also accepted)
  *                 example: '["665f1c2e9b1e8a0012a4b123","665f1c2e9b1e8a0012a4b124"]'
+ *               members:
+ *                 type: string
+ *                 description: Alternative field name for memberIds
  *               avatar:
  *                 type: string
  *                 format: binary
+ *               e2ee:
+ *                 type: boolean
+ *               keys:
+ *                 type: string
+ *                 description: Optional initial wrapped group keys JSON
  *     responses:
  *       201:
  *         description: Group created
@@ -192,13 +199,13 @@
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
  *
- * /groups/{groupId}:
+ * /groups/{id}:
  *   get:
  *     tags: [Groups]
  *     summary: Get one group
  *     description: Only members can view a group.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     responses:
  *       200:
  *         description: Group fetched
@@ -222,7 +229,7 @@
  *     summary: Update group name or avatar
  *     description: Admins only. Send a name, an avatar, or both. The old avatar is deleted.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     requestBody:
  *       required: true
  *       content:
@@ -266,7 +273,7 @@
  *     summary: Delete the group
  *     description: Owner only. Deletes all messages and uploaded media permanently.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     responses:
  *       200:
  *         description: Group deleted
@@ -289,13 +296,13 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/members:
+ * /groups/{id}/members:
  *   post:
  *     tags: [Groups]
  *     summary: Add members
  *     description: Admins only. Users already in the group are ignored. New members only see messages sent after they join.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     requestBody:
  *       required: true
  *       content:
@@ -334,13 +341,13 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/members/{userId}:
+ * /groups/{id}/members/{userId}:
  *   delete:
  *     tags: [Groups]
  *     summary: Remove a member
  *     description: Admins only. Only the owner can remove an admin. The owner can't be removed, and you can't remove yourself (use leave instead).
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *       - $ref: '#/components/parameters/GroupMemberUserId'
  *     responses:
  *       200:
@@ -363,7 +370,7 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/members/{userId}/role:
+ * /groups/{id}/members/{userId}/role:
  *   patch:
  *     tags: [Groups]
  *     summary: Change a member's role
@@ -371,7 +378,7 @@
  *       Admins only. You can't change your own role or the owner's role.
  *       Only the owner can demote an admin.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *       - $ref: '#/components/parameters/GroupMemberUserId'
  *     requestBody:
  *       required: true
@@ -405,7 +412,7 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/leave:
+ * /groups/{id}/leave:
  *   post:
  *     tags: [Groups]
  *     summary: Leave the group
@@ -414,7 +421,7 @@
  *       If no admin is left, the longest-serving member becomes admin. If you
  *       were the last member, the group is deleted.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     responses:
  *       200:
  *         description: You left the group
@@ -425,7 +432,7 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/messages:
+ * /groups/{id}/messages:
  *   get:
  *     tags: [Groups]
  *     summary: Get group messages
@@ -433,7 +440,7 @@
  *       Returns oldest first. You only see messages sent after you joined, and
  *       messages from users you blocked are hidden. Use "before" to load older pages.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *       - in: query
  *         name: limit
  *         schema:
@@ -475,7 +482,7 @@
  *       isVoice=true. If clientId was already used, the existing message is returned
  *       with 200. The attachment field name is assumed to be "image", so check your route.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     requestBody:
  *       required: true
  *       content:
@@ -534,7 +541,7 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/messages/{messageId}:
+ * /groups/{id}/messages/{messageId}:
  *   delete:
  *     tags: [Groups]
  *     operationId: deleteGroupMessage
@@ -543,7 +550,7 @@
  *       Deletes a message in the group. Allowed for the sender of the message or a group admin/owner.
  *       Permanently deletes any attached media from storage and broadcasts the deletion to group members.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *       - name: messageId
  *         in: path
  *         required: true
@@ -567,7 +574,7 @@
  *       Edits an existing text message in the group within the 15-minute edit window.
  *       Only the original sender can edit the message.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *       - name: messageId
  *         in: path
  *         required: true
@@ -610,7 +617,7 @@
  *       404:
  *         $ref: '#/components/responses/NotFound'
  *
- * /groups/{groupId}/seen:
+ * /groups/{id}/seen:
  *   post:
  *     tags: [Groups]
  *     operationId: markGroupSeen
@@ -619,7 +626,7 @@
  *       Marks unread messages from others as read. If you have turned off read
  *       receipts, they are marked read for you but other members are not notified.
  *     parameters:
- *       - $ref: '#/components/parameters/GroupId'
+ *       - $ref: '#/components/parameters/GroupPathId'
  *     responses:
  *       200:
  *         description: Messages marked as seen

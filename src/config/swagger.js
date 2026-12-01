@@ -1,9 +1,14 @@
+import path from "path";
+import { fileURLToPath } from "url";
 import swaggerJSDoc from "swagger-jsdoc";
 import swaggerUi from "swagger-ui-express";
 import {
   swaggerEnabled,
   swaggerServerUrl,
 } from "../shared/constants/app.constants.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const objectId = (example = "665f1c2e9b1e8a0012a4b123") => ({
   type: "string",
@@ -86,6 +91,13 @@ const options = {
         GroupId: {
           in: "path",
           name: "groupId",
+          required: true,
+          schema: { type: "string" },
+          description: "MongoDB ObjectId of the group",
+        },
+        GroupPathId: {
+          in: "path",
+          name: "id",
           required: true,
           schema: { type: "string" },
           description: "MongoDB ObjectId of the group",
@@ -365,10 +377,29 @@ const options = {
         Forbidden: errorResponse("You don't have permission"),
         NotFound: errorResponse("Resource not found"),
         Conflict: errorResponse("Conflict with existing resource"),
+        TooManyRequests: {
+          description: "Rate limit exceeded (or AI provider quota reached)",
+          headers: {
+            "RateLimit-Limit": { schema: { type: "integer" } },
+            "RateLimit-Remaining": { schema: { type: "integer" } },
+            "RateLimit-Reset": { schema: { type: "integer" } },
+          },
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ErrorResponse" },
+            },
+          },
+        },
+        InternalServerError: errorResponse("Internal server error"),
+        ServiceUnavailable: errorResponse("Service temporarily unavailable"),
       },
     },
     security: [{ bearerAuth: [] }],
     tags: [
+      {
+        name: "System & Health",
+        description: "System health check (server + database)",
+      },
       {
         name: "Auth",
         description:
@@ -381,38 +412,164 @@ const options = {
       {
         name: "Users",
         description:
-          "Profile, avatar, privacy, appearance, chat preferences, block/favorite, E2EE public keys",
+          "Profile, avatar, app/chat lock, QR codes, privacy, appearance, chat preferences, block/favorite, badges, E2EE public keys",
       },
       {
         name: "Contacts",
         description:
-          "Search users, manage contact list, contact-based chat list",
+          "Search users, manage contact list, contact requests, nicknames, mutual contacts, contact-based chat list",
       },
       {
         name: "Messages",
         description:
-          "Direct (1-to-1) messaging: send, edit, delete, react, pin, forward, schedule, search, disappearing, archive, report",
+          "Direct (1-to-1) messaging: send, edit, delete, react, polls, threads, view-once, pin, forward, schedule, search, disappearing, archive, report",
+      },
+      {
+        name: "Scheduled Messages",
+        description:
+          "Create, list, update, cancel, and send scheduled messages immediately",
+      },
+      {
+        name: "Saved Messages",
+        description:
+          "Save messages, create personal notes, organize with folders/tags/categories",
       },
       {
         name: "Groups",
         description:
-          "Group creation, membership, messaging, E2EE keys, archive",
+          "Group creation, invitations, membership, messaging, polls, threads, reactions, E2EE keys, disappearing messages, archive",
       },
-      { name: "Calls", description: "1-to-1 call history" },
-      { name: "Group Calls", description: "Group call history" },
       {
         name: "Location",
         description:
           "Live and current location sharing for direct chats and groups",
       },
       {
+        name: "E2EE",
+        description:
+          "Multi-device End-to-End Encryption key backup, restoration, device registry, device linking, and public key discovery",
+      },
+      {
+        name: "Calls",
+        description:
+          "1-to-1 call history, ICE servers, telemetry, caption translation",
+      },
+      { name: "Group Calls", description: "Group call history" },
+      {
+        name: "Notifications",
+        description: "In-app notification inbox, read status, and cleanup",
+      },
+      {
+        name: "Settings",
+        description:
+          "User notification settings, preferences, chat mute, web push subscriptions, and public non-sensitive runtime platform settings",
+      },
+      {
+        name: "Stories",
+        description:
+          "Ephemeral 24h stories feed, creation, views, reactions, replies, and viewers",
+      },
+      {
+        name: "Gifts",
+        description:
+          "Virtual gift catalog, coin wallet, daily bonus, sending gifts, and favorites",
+      },
+      {
+        name: "Badges",
+        description:
+          "Badge catalog, achievements, earned badges, featured badge, and visibility",
+      },
+      {
+        name: "Stickers",
+        description:
+          "Sticker marketplace, user library, favorites, recents, and creator studio",
+      },
+      {
         name: "AI",
         description:
-          "AI chatbot, English correction, text rewriting, Hinglish translation",
+          "AI chatbot, assistant chat, writing tools, translation, summarization, voice studio, productivity, security, and calling AI",
+      },
+      {
+        name: "Tasks & Reminders",
+        description:
+          "AI-extracted and user-managed tasks and reminders with web push notifications",
+      },
+      {
+        name: "Landing Page",
+        description: "Public published landing page content",
+      },
+      {
+        name: "Admin - Auth & Bootstrap",
+        description:
+          "Super Admin one-time bootstrap, admin login, 2FA/MFA verification, enrollment, refresh, logout, and invitation acceptance",
+      },
+      {
+        name: "Admin - Governance & RBAC",
+        description:
+          "RBAC matrix, policy simulation, role assignment, admin invitations, and admin account governance (Super Admin & RBAC)",
+      },
+      {
+        name: "Admin - Users & Sessions",
+        description:
+          "Admin user management (suspend, reactivate, ban, deactivate, delete) and active session revocation",
+      },
+      {
+        name: "Admin - Groups & Moderation",
+        description:
+          "Admin group governance, moderation workspace, user reports, and AI safety reports",
+      },
+      {
+        name: "Admin - Calls & Stories",
+        description:
+          "Admin call monitoring, live call termination, WebRTC telemetry exports, and story moderation",
+      },
+      {
+        name: "Admin - Notifications & AI",
+        description:
+          "Admin broadcast control center, delivery logs/retries, AI quotas, feature policies, and provider controls",
+      },
+      {
+        name: "Admin - Analytics, Audit & Security",
+        description:
+          "Platform analytics, executive/CSV exports, immutable audit logs, and security event monitoring",
+      },
+      {
+        name: "Admin - System, Settings & Content",
+        description:
+          "System health probes, email health, platform settings, and Landing Page CMS management",
+      },
+      {
+        name: "Admin - Badges: Users",
+        description: "Search users and review a user's badge profile",
+      },
+      {
+        name: "Admin - Badges: Awards",
+        description: "Manually award, revoke and restore badge awards",
+      },
+      {
+        name: "Admin - Badges: Automation",
+        description:
+          "Badge auto-award rules and configuration (update is Super Admin only)",
+      },
+      {
+        name: "Admin - Badges: Audit",
+        description: "Badge governance audit logs",
+      },
+      {
+        name: "Admin - Badges: Catalog",
+        description: "Create, update, list and manage badge definitions",
+      },
+      {
+        name: "Admin - Gifts",
+        description: "Manage gift catalog, pricing and gift transactions",
+      },
+      {
+        name: "Admin - Stickers",
+        description: "Manage sticker packs and stickers",
       },
     ],
   },
-  apis: ["./src/docs/*.js"],
+  apis: [path.resolve(__dirname, "../docs/*.js")],
 };
 
 const swaggerSpec = swaggerJSDoc(options);

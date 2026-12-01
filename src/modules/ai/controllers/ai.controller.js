@@ -774,10 +774,6 @@ export const getDailyBrief = asyncHandler(async (req, res) => {
   return new ApiResponse(StatusCodes.OK, data, "Daily brief generated").send(res);
 });
 
-export const naturalLanguageSearch = asyncHandler(async (req, res) => {
-  throw new ApiError(StatusCodes.GONE, "Chat search is performed locally on this device. Use the AI Studio search screen.", "LOCAL_SEARCH_ONLY");
-});
-
 /* -------------------------------------------------------------
  * 5. Security & Moderation
  * ------------------------------------------------------------- */
@@ -947,7 +943,6 @@ const aiController = {
   suggestReminders,
   getDailyDigest,
   getDailyBrief,
-  naturalLanguageSearch,
   checkSpam,
   checkPhishing,
   scanPrivacyLeaks,

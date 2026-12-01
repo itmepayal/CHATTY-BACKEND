@@ -145,7 +145,7 @@
  *                           items:
  *                             $ref: '#/components/schemas/ContactUser'
  *       400:
- *         $ref: '#/components/schemas/ErrorResponse'
+ *         $ref: '#/components/responses/BadRequest'
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
  *       404:
@@ -187,7 +187,7 @@
  *                         skippedCount: { type: integer, example: 0 }
  *                         totalProcessed: { type: integer, example: 2 }
  *       400:
- *         $ref: '#/components/schemas/ErrorResponse'
+ *         $ref: '#/components/responses/BadRequest'
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
  *       404:
@@ -293,7 +293,7 @@
  *                     data:
  *                       $ref: '#/components/schemas/ContactUser'
  *       400:
- *         $ref: '#/components/schemas/ErrorResponse'
+ *         $ref: '#/components/responses/BadRequest'
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
  *       404:
@@ -384,7 +384,7 @@
  *                         contactId: { type: string }
  *                         nickname: { type: string, nullable: true }
  *       400:
- *         $ref: '#/components/schemas/ErrorResponse'
+ *         $ref: '#/components/responses/BadRequest'
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
  *       404:
@@ -415,5 +415,160 @@
  *                       nullable: true
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
+ *   put:
+ *     tags: [Contacts]
+ *     operationId: putContactNickname
+ *     summary: Update contact nickname (PUT alias)
+ *     parameters:
+ *       - in: path
+ *         name: userId
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               nickname: { type: string, maxLength: 50 }
+ *     responses:
+ *       200: { description: Contact nickname updated successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /contacts/{userId}/nickname:
+ *   patch:
+ *     tags: [Contacts]
+ *     operationId: patchContactNickname
+ *     summary: Update contact nickname
+ *     parameters:
+ *       - in: path
+ *         name: userId
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               nickname: { type: string, maxLength: 50 }
+ *     responses:
+ *       200: { description: Contact nickname updated successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /contacts/requests:
+ *   get:
+ *     tags: [Contacts]
+ *     operationId: getContactRequests
+ *     summary: Get pending incoming and outgoing contact requests
+ *     responses:
+ *       200: { description: Contact requests fetched successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /contacts/requests/history:
+ *   get:
+ *     tags: [Contacts]
+ *     operationId: getContactRequestHistory
+ *     summary: Get contact request history
+ *     parameters:
+ *       - $ref: '#/components/parameters/Page'
+ *       - $ref: '#/components/parameters/Limit'
+ *     responses:
+ *       200: { description: Contact request history retrieved successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /contacts/requests/{userId}:
+ *   post:
+ *     tags: [Contacts]
+ *     operationId: sendContactRequest
+ *     summary: Send a contact request to a user
+ *     parameters:
+ *       - in: path
+ *         name: userId
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               note: { type: string }
+ *     responses:
+ *       201: { description: Contact request sent }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /contacts/requests/{requestId}/accept:
+ *   post:
+ *     tags: [Contacts]
+ *     operationId: acceptContactRequest
+ *     summary: Accept an incoming contact request
+ *     parameters:
+ *       - in: path
+ *         name: requestId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Contact request accepted }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /contacts/requests/{requestId}/reject:
+ *   post:
+ *     tags: [Contacts]
+ *     operationId: rejectContactRequest
+ *     summary: Reject an incoming contact request
+ *     parameters:
+ *       - in: path
+ *         name: requestId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Contact request rejected }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /contacts/requests/{requestId}/cancel:
+ *   post:
+ *     tags: [Contacts]
+ *     operationId: cancelContactRequest
+ *     summary: Cancel an outgoing contact request
+ *     parameters:
+ *       - in: path
+ *         name: requestId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Contact request cancelled }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /contacts/requests/{requestId}:
+ *   delete:
+ *     tags: [Contacts]
+ *     operationId: deleteContactRequest
+ *     summary: Cancel an outgoing contact request (DELETE alias)
+ *     parameters:
+ *       - in: path
+ *         name: requestId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Contact request cancelled }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       404: { $ref: '#/components/responses/NotFound' }
  */
 export {};

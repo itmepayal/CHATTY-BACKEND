@@ -8,7 +8,6 @@ import * as aiVoiceService from "../src/modules/ai/services/aiVoice.service.js";
 import * as aiModerationService from "../src/modules/ai/services/aiModeration.service.js";
 import * as aiProductivityService from "../src/modules/ai/services/aiProductivity.service.js";
 import * as aiCallService from "../src/modules/ai/services/aiCall.service.js";
-import * as aiSearchService from "../src/modules/ai/services/aiSearch.service.js";
 
 test("AI Ecosystem - Module A: Grammar & Writing", async () => {
   const correct = await aiWritingService.correctEnglish("teh meeting is tommorow");
@@ -90,16 +89,6 @@ test("AI Ecosystem - Module D: AI Productivity & Tasks", async () => {
     text: "Meeting scheduled tomorrow at 5 pm.",
   });
   assert.equal(reminder.reminderSuggested, true);
-
-  const search = await aiSearchService.naturalLanguageSearch({
-    query: "quarterly presentation",
-    messages: [
-      { id: 1, text: "Here is the quarterly presentation draft." },
-      { id: 2, text: "What are we having for lunch?" },
-    ],
-  });
-  assert.equal(search.count, 1);
-  assert.equal(search.results[0].id, 1);
 });
 
 test("AI Ecosystem - Module E: Security Guard & Secret Scanner", async () => {

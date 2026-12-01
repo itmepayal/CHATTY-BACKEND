@@ -249,7 +249,7 @@ test("System Health & Observability Enterprise Suite", async (t) => {
     assert.equal(getHealthHistory().length, 60);
   });
 
-  await t.test("6. integration: /healthz, /readyz, RBAC-gated admin health endpoints, probe rate limit, audit log, and Socket.IO /admin auth", async () => {
+  await t.test("6. integration: /health, removed probe 404s, RBAC-gated admin health endpoints, probe rate limit, audit log, and Socket.IO /admin auth", async () => {
     resetHealthMonitoringState();
     const { app, port } = await setupTestEnvironment();
 
@@ -257,13 +257,15 @@ test("System Health & Observability Enterprise Suite", async (t) => {
     let bob = null;
 
     try {
-      // Public liveness and readiness
-      const liveRes = await request(app).get("/healthz").expect(200);
-      assert.equal(liveRes.body.status, "ok");
+      // Consolidated public health endpoint (server + DB ping)
+      const publicHealthRes = await request(app).get("/health").expect(200);
+      assert.equal(publicHealthRes.body.status, "ok");
+      assert.ok(publicHealthRes.body.timestamp);
 
-      const readyRes = await request(app).get("/readyz").expect(200);
-      assert.equal(readyRes.body.status, "ready");
-      assert.equal(readyRes.body.hostname, undefined);
+      // Removed probe endpoints return 404
+      for (const removedProbe of ["/healthz", "/live", "/livez", "/ready", "/readyz"]) {
+        await request(app).get(removedProbe).expect(404);
+      }
 
       // Unauthenticated -> 401
       await request(app).get("/api/v1/admin/system/health").expect(401);

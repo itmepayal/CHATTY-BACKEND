@@ -5,7 +5,6 @@ export * from "./aiTranslation.service.js";
 export * from "./aiSummary.service.js";
 export * from "./aiVoice.service.js";
 export * from "./aiModeration.service.js";
-export * from "./aiSearch.service.js";
 export * from "./aiProductivity.service.js";
 export * from "./aiCall.service.js";
 export * from "./aiUsage.service.js";
