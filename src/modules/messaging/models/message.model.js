@@ -181,7 +181,11 @@ const MessageSchema = mongoose.Schema(
     seenAt: { type: Date },
 
     e2ee: { type: Boolean, default: false },
+    encryptionVersion: { type: Number, min: 0 },
     iv: { type: String },
+    senderDeviceId: { type: String, trim: true, maxlength: 128 },
+    keyVersion: { type: Number, min: 1 },
+    algorithm: { type: String, trim: true, maxlength: 64 },
     keyEnvelopes: [
       {
         _id: false,
@@ -189,6 +193,7 @@ const MessageSchema = mongoose.Schema(
         userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
         wrappedKey: { type: String, required: true, maxlength: 2048 },
         iv: { type: String, required: true },
+        keyVersion: { type: Number, min: 1 },
       },
     ],
 

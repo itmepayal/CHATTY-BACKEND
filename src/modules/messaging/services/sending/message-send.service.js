@@ -17,6 +17,7 @@ import { attachLinkPreview } from "../../../../shared/utils/link-preview.js";
 import { deleteAttachmentMedia } from "../../utils/message-cleanup.js";
 import {
   parseBool,
+  parseEncryptionVersion,
   assertValidCipher,
   MAX_CIPHERTEXT_LENGTH,
   sanitizeAndValidateEnvelopes,
@@ -38,7 +39,11 @@ export const sendMessage = async (
     replyTo: replyToId,
     encrypted,
     e2ee,
+    encryptionVersion,
     keyEnvelopes,
+    senderDeviceId,
+    keyVersion,
+    algorithm,
     isViewOnce,
     expiresAt,
     parentMessageId,
@@ -176,6 +181,8 @@ export const sendMessage = async (
     requireReceiverEnvelope: wantsE2EE && Boolean(keyEnvelopes),
   });
 
+  const parsedEncryptionVersion = parseEncryptionVersion(encryptionVersion, wantsE2EE);
+
   const isViewOnceReq = parseBool(isViewOnce);
   let explicitExpiry = null;
   if (expiresAt) {
@@ -209,7 +216,13 @@ export const sendMessage = async (
         ...(wantsE2EE
           ? {
               e2ee: true,
+              encryptionVersion: parsedEncryptionVersion,
               iv: cleanIv,
+              ...(senderDeviceId ? { senderDeviceId: String(senderDeviceId).trim().slice(0, 128) } : {}),
+              ...(keyVersion != null && Number.isInteger(Number(keyVersion)) && Number(keyVersion) >= 1
+                ? { keyVersion: Number(keyVersion) }
+                : {}),
+              ...(algorithm ? { algorithm: String(algorithm).trim().slice(0, 64) } : {}),
               ...(sanitizedEnvelopes.length > 0
                 ? { keyEnvelopes: sanitizedEnvelopes }
                 : {}),

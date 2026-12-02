@@ -25,7 +25,7 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
   const [me, archivedSet] = await Promise.all([
     userRepository
       .findById(userId)
-      .select("blockedUsers readReceipts lockedChats +lockEpoch")
+      .select("blockedUsers readReceipts lockedChats +lockEpoch +deviceAppLocks")
       .lean(),
     getArchivedSet(userId),
   ]);
@@ -35,13 +35,16 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
 
   let isAppUnlocked = false;
   if (options?.unlockToken && me) {
+    const devEntry = Array.isArray(me.deviceAppLocks)
+      ? me.deviceAppLocks.find((d) => d?.enabled)
+      : null;
     if (
       isUnlockTokenValid(
         options.unlockToken,
         userId,
         options.sessionId,
         "app",
-        me.lockEpoch,
+        devEntry ? devEntry.lockEpoch : me.lockEpoch,
       )
     ) {
       isAppUnlocked = true;

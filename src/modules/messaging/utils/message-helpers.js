@@ -5,7 +5,7 @@ import { io } from "../../../infrastructure/socket/socket.js";
 export const toObjectId = (id) => new mongoose.Types.ObjectId(id);
 
 export const REPLY_SELECT =
-  "senderId text image file audio video location gift storyReply sticker messageType isDeleted e2ee iv keyEnvelopes";
+  "senderId text image file audio video location gift storyReply sticker messageType isDeleted e2ee encryptionVersion iv senderDeviceId keyVersion algorithm keyEnvelopes";
 
 const formatFile = (file) =>
   file?.url
@@ -57,9 +57,27 @@ const formatReply = (r) => {
   return {
     id: String(r._id),
     senderId: String(r.senderId),
-    text: isEncrypted ? "" : (r.text || "").slice(0, 120),
+    text: isEncrypted ? (r.text || "") : (r.text || "").slice(0, 120),
     encrypted: isEncrypted,
     e2ee: isEncrypted,
+    ...(isEncrypted
+      ? {
+          encryptionVersion: r.encryptionVersion || 1,
+          iv: r.iv || null,
+          ...(r.senderDeviceId ? { senderDeviceId: r.senderDeviceId } : {}),
+          ...(r.keyVersion ? { keyVersion: r.keyVersion } : {}),
+          ...(r.algorithm ? { algorithm: r.algorithm } : {}),
+          keyEnvelopes: Array.isArray(r.keyEnvelopes)
+            ? r.keyEnvelopes.map((env) => ({
+                deviceId: String(env.deviceId),
+                userId: String(env.userId),
+                wrappedKey: env.wrappedKey,
+                iv: env.iv,
+                ...(env.keyVersion ? { keyVersion: env.keyVersion } : {}),
+              }))
+            : [],
+        }
+      : {}),
     type: r.gift?.name
       ? "gift"
       : r.image?.url
@@ -200,7 +218,11 @@ export const formatMessage = (msg) => {
     receiver,
     text: deleted ? "" : msg.text,
     encrypted: isEncrypted,
+    ...(isEncrypted ? { encryptionVersion: msg.encryptionVersion || 1 } : {}),
     iv: isEncrypted ? msg.iv || null : null,
+    ...(isEncrypted && msg.senderDeviceId ? { senderDeviceId: msg.senderDeviceId } : {}),
+    ...(isEncrypted && msg.keyVersion ? { keyVersion: msg.keyVersion } : {}),
+    ...(isEncrypted && msg.algorithm ? { algorithm: msg.algorithm } : {}),
     keyEnvelopes:
       isEncrypted && Array.isArray(msg.keyEnvelopes)
         ? msg.keyEnvelopes.map((env) => ({
@@ -208,6 +230,7 @@ export const formatMessage = (msg) => {
             userId: String(env.userId),
             wrappedKey: env.wrappedKey,
             iv: env.iv,
+            ...(env.keyVersion ? { keyVersion: env.keyVersion } : {}),
           }))
         : [],
     image:

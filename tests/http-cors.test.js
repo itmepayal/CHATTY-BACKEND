@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
+import request from "supertest";
 import cors from "cors";
+import "../src/app/app.js";
+import { app, io } from "../src/infrastructure/socket/socket.js";
 import httpCorsOptions from "../src/config/http-cors.config.js";
 import {
   ALLOWED_ORIGINS,
@@ -10,7 +14,6 @@ import {
   normalizeOrigin,
   resetBlockedOriginLogState,
 } from "../src/shared/constants/app.constants.js";
-import { io } from "../src/infrastructure/socket/socket.js";
 
 const preflight = (origin, path, method) =>
   new Promise((resolve, reject) => {
@@ -155,5 +158,125 @@ test("corsOriginValidator allows missing Origin without warning, rejects unknown
   } finally {
     console.warn = origWarn;
     resetBlockedOriginLogState();
+  }
+});
+
+test("Express OPTIONS preflight for /api/v1/auth/login permits all dev origins and app headers without duplicates", async () => {
+  const devOrigins = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "http://localhost:8081",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:8080",
+  ];
+  const requestedHeaders =
+    "content-type,authorization,accept,x-requested-with,x-device-id,x-client-platform";
+
+  for (const origin of devOrigins) {
+    const res = await request(app)
+      .options("/api/v1/auth/login")
+      .set("Origin", origin)
+      .set("Access-Control-Request-Method", "POST")
+      .set("Access-Control-Request-Headers", requestedHeaders);
+
+    assert.equal(res.status, 204);
+    assert.equal(res.headers["access-control-allow-origin"], origin);
+    assert.notEqual(res.headers["access-control-allow-origin"], "*");
+    assert.equal(res.headers["access-control-allow-credentials"], "true");
+    assert.equal(
+      Array.isArray(res.headers["access-control-allow-origin"]),
+      false,
+      "Must not emit duplicate Access-Control-Allow-Origin headers",
+    );
+
+    const allowedMethods = res.headers["access-control-allow-methods"] || "";
+    for (const m of ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+      assert.match(allowedMethods, new RegExp(m, "i"));
+    }
+
+    const allowedHdrs = (res.headers["access-control-allow-headers"] || "").toLowerCase();
+    for (const h of [
+      "content-type",
+      "authorization",
+      "accept",
+      "x-requested-with",
+      "x-device-id",
+      "x-client-platform",
+      "x-refresh-token",
+      "x-chat-unlock-token",
+      "x-socket-id",
+    ]) {
+      assert.ok(allowedHdrs.includes(h), `Missing allowed header ${h} for ${origin}`);
+    }
+  }
+});
+
+test("Express raw HTTP check confirms single non-duplicated CORS headers on 404/error and blocks unknown origins", async () => {
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  try {
+    // 1. Error response (404) for allowed origin includes exact single CORS headers
+    const errRes = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: "/nonexistent-cors-check",
+          method: "GET",
+          headers: { Origin: "http://localhost:5173" },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode,
+              rawHeaders: res.rawHeaders,
+              headers: res.headers,
+            }),
+          );
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+
+    assert.equal(errRes.status, 404);
+    assert.equal(errRes.headers["access-control-allow-origin"], "http://localhost:5173");
+    assert.equal(errRes.headers["access-control-allow-credentials"], "true");
+    const allowOriginHeaderCount = errRes.rawHeaders.filter(
+      (v, idx) => idx % 2 === 0 && v.toLowerCase() === "access-control-allow-origin",
+    ).length;
+    assert.equal(allowOriginHeaderCount, 1, "Must emit exactly one Access-Control-Allow-Origin header");
+
+    // 2. Blocked origin receives 403 CORS_ORIGIN_BLOCKED with zero CORS allow headers
+    const blockedRes = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: "/api/v1/auth/login",
+          method: "OPTIONS",
+          headers: {
+            Origin: "https://untrusted.attacker.invalid",
+            "Access-Control-Request-Method": "POST",
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () =>
+            resolve({ status: res.statusCode, headers: res.headers }),
+          );
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+
+    assert.equal(blockedRes.status, 403);
+    assert.equal(blockedRes.headers["access-control-allow-origin"], undefined);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });

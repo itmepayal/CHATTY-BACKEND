@@ -12,6 +12,7 @@ export const UNLOCK_TOKEN_EXPIRY_SECONDS = 600;
 export const generateUnlockToken = ({
   userId,
   sessionId = null,
+  deviceId = null,
   scope = "app",
   lockEpoch = 0,
 }) => {
@@ -19,6 +20,7 @@ export const generateUnlockToken = ({
     {
       userId: String(userId),
       sessionId: sessionId ? String(sessionId) : null,
+      deviceId: deviceId ? String(deviceId) : null,
       scope: String(scope),
       lockEpoch: Number(lockEpoch) || 0,
     },

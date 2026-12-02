@@ -11,6 +11,17 @@
  *         x: { type: string, example: f83OJ3D2xFNT4MgTL3NtYTQVOBmGuyJM7AEurNWBf5o }
  *         y: { type: string, example: x_daftdaecAnRNOe0Ska-5XDmpST783dG772fFltN2k }
  *
+ *     MessageKeyEnvelope:
+ *       type: object
+ *       required: [deviceId, userId, iv]
+ *       properties:
+ *         deviceId: { type: string, example: 8a1f3d2c-1234-4abc-9def-0123456789ab }
+ *         userId: { type: string, example: 665f1c2e9b1e8a0012a4b123 }
+ *         wrappedKey: { type: string, description: Canonical wrapped AES-256 message key (v2:<ephemPub>:<wrapped>) }
+ *         encryptedKey: { type: string, description: Optional input alias normalized to wrappedKey before storage }
+ *         iv: { type: string, description: Base64 12-byte AES-GCM IV }
+ *         keyVersion: { type: integer, example: 1, nullable: true }
+ *
  *     E2EEStatus:
  *       type: object
  *       properties:

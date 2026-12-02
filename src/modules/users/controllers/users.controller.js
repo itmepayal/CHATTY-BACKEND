@@ -129,8 +129,19 @@ export const removeFavorite = asyncHandler(async (req, res) => {
   );
 });
 
+const extractDeviceId = (req) => {
+  const raw =
+    req.body?.deviceId ??
+    req.query?.deviceId ??
+    req.header("X-Device-Id") ??
+    req.header("x-device-id") ??
+    null;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+};
+
 export const getPrivacySettings = asyncHandler(async (req, res) => {
-  const data = await userSettingsService.getPrivacy(req.user._id);
+  const deviceId = extractDeviceId(req);
+  const data = await userSettingsService.getPrivacy(req.user._id, deviceId);
 
   return new ApiResponse(
     StatusCodes.OK,
@@ -140,9 +151,11 @@ export const getPrivacySettings = asyncHandler(async (req, res) => {
 });
 
 export const updatePrivacySettings = asyncHandler(async (req, res) => {
+  const deviceId = extractDeviceId(req);
   const data = await userSettingsService.setPrivacy(req.user._id, req.body, {
     req,
     sessionId: req.sessionId,
+    deviceId,
   });
 
   return new ApiResponse(

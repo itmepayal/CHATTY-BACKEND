@@ -87,6 +87,28 @@ export const RATE_LIMIT_CONFIG = Object.freeze({
     max: 60,
     message: "Too many public key requests. Please slow down.",
   }),
+  E2EE_DEVICE_ROTATE: Object.freeze({
+    windowMs: Number(process.env.E2EE_DEVICE_ROTATE_WINDOW_MS) || 15 * 60_000,
+    max: Number(process.env.E2EE_DEVICE_ROTATE_MAX) || 10,
+    message: "Too many device key rotation attempts. Please try again later.",
+  }),
+  E2EE_LINK_REQUEST: Object.freeze({
+    windowMs: Number(process.env.E2EE_LINK_REQUEST_WINDOW_MS) || 10 * 60_000,
+    max: Number(process.env.E2EE_LINK_REQUEST_MAX) || 15,
+    message: "Too many device linking requests. Please wait and try again.",
+  }),
+  E2EE_LINK_PIN_LOOKUP: Object.freeze({
+    windowMs: Number(process.env.E2EE_LINK_PIN_WINDOW_MS) || 10 * 60_000,
+    max: Number(process.env.E2EE_LINK_PIN_MAX) || 5,
+    message:
+      "Too many linking code lookup attempts. Please wait 10 minutes before trying again.",
+  }),
+  E2EE_LINK_APPROVE: Object.freeze({
+    windowMs: Number(process.env.E2EE_LINK_APPROVE_WINDOW_MS) || 10 * 60_000,
+    max: Number(process.env.E2EE_LINK_APPROVE_MAX) || 10,
+    message:
+      "Too many device link approval attempts. Please wait and try again.",
+  }),
   CALL_HISTORY: Object.freeze({
     windowMs: 60_000,
     max: 60,

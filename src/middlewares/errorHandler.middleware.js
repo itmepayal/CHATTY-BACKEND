@@ -1,5 +1,9 @@
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../shared/errors/api-error.js";
+import {
+  isAllowedOrigin,
+  normalizeOrigin,
+} from "../shared/constants/app.constants.js";
 
 export const notFoundHandler = (req, _res, next) => {
   next(
@@ -7,7 +11,23 @@ export const notFoundHandler = (req, _res, next) => {
   );
 };
 
-export const errorHandler = (err, _req, res, _next) => {
+export const errorHandler = (err, req, res, _next) => {
+  const reqOrigin = req?.headers?.origin;
+  if (
+    reqOrigin &&
+    isAllowedOrigin(reqOrigin) &&
+    !res.getHeader("Access-Control-Allow-Origin")
+  ) {
+    const normalized = normalizeOrigin(reqOrigin);
+    if (normalized) {
+      res.setHeader("Access-Control-Allow-Origin", normalized);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      const existingVary = String(res.getHeader("Vary") || "");
+      if (!existingVary.toLowerCase().includes("origin")) {
+        res.append("Vary", "Origin");
+      }
+    }
+  }
   let statusCode = err.statusCode || StatusCodes.INTERNAL_SERVER_ERROR;
   let message = err.message || "Internal Server Error";
 

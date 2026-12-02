@@ -32,8 +32,9 @@ export const buildAuthUserPayload = (user, tokens = null, extra = {}) => {
     blockedUsers: toIdList(user.blockedUsers),
     favorites: toIdList(user.favorites),
     lockedChats: toIdList(user.lockedChats),
-    appLockEnabled: Boolean(user.appLockEnabled),
-    appLockTimeout: user.appLockTimeout || "immediately",
+    appLockEnabled: false,
+    appLockTimeout: "immediately",
+    chatLockEnabled: Boolean(user.appLockPinHash),
     ...prefsPayload(user),
     ...(tokens ? { token: tokens } : {}),
     account: {

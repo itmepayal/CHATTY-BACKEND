@@ -23,6 +23,16 @@ export {
 
 export const parseBool = (v) => v === true || v === "true";
 
+export const parseEncryptionVersion = (val, wantsE2EE = false) => {
+  if (!wantsE2EE) return undefined;
+  if (val === undefined || val === null || val === "") return 1;
+  const num = Number(val);
+  if (!Number.isInteger(num) || num < 1) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid encryptionVersion.");
+  }
+  return num;
+};
+
 export const isBase64 = (v, { min = 1, max = Infinity } = {}) =>
   typeof v === "string" &&
   v.length >= min &&
@@ -220,6 +230,11 @@ export const sanitizeAndValidateEnvelopes = (
     const iv = String(env.iv || "");
     assertValidIv(iv);
 
+    const parsedKeyVersion =
+      env.keyVersion != null && Number.isInteger(Number(env.keyVersion)) && Number(env.keyVersion) >= 1
+        ? Number(env.keyVersion)
+        : undefined;
+
     if (targetReceiverStr && userIdStr === targetReceiverStr) {
       hasReceiverEnvelope = true;
     }
@@ -231,6 +246,7 @@ export const sanitizeAndValidateEnvelopes = (
         userId: new mongoose.Types.ObjectId(userIdStr),
         wrappedKey,
         iv,
+        ...(parsedKeyVersion ? { keyVersion: parsedKeyVersion } : {}),
       });
     }
   }

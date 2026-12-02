@@ -126,28 +126,23 @@ export const targetUserParamSchema = z.object({
   }),
 });
 
+const validDeviceIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .refine((id) => id !== "device-session-fallback", {
+    message: "Static fallback device ID is not permitted.",
+  });
+
 export const registerDeviceSchema = z.object({
-  deviceId: z
-    .string()
-    .trim()
-    .min(1)
-    .max(128)
-    .refine((id) => id !== "device-session-fallback", {
-      message: "Static fallback device ID is not permitted.",
-    }),
+  deviceId: validDeviceIdSchema,
   publicKey: publicKeySchema,
   deviceName: z.string().trim().max(100).optional(),
 });
 
 export const deviceIdParamSchema = z.object({
-  deviceId: z
-    .string()
-    .trim()
-    .min(1)
-    .max(128)
-    .refine((id) => id !== "device-session-fallback", {
-      message: "Static fallback device ID is not permitted.",
-    }),
+  deviceId: validDeviceIdSchema,
 });
 
 export const batchDevicePublicKeysSchema = z.object({
@@ -164,7 +159,7 @@ export const batchDevicePublicKeysSchema = z.object({
 
 export const requestDeviceLinkSchema = z.object({
   ephemeralPublicKey: publicKeySchema,
-  deviceId: z.string().trim().min(1).max(128),
+  deviceId: validDeviceIdSchema,
   deviceName: z.string().trim().max(100).optional(),
 });
 
@@ -195,14 +190,7 @@ export const linkingPinParamSchema = z.object({
 });
 
 export const rotateDeviceSchema = z.object({
-  deviceId: z
-    .string()
-    .trim()
-    .min(1)
-    .max(128)
-    .refine((id) => id !== "device-session-fallback", {
-      message: "Static fallback device ID is not permitted.",
-    }),
+  deviceId: validDeviceIdSchema,
   newPublicKey: publicKeySchema,
   deviceName: z.string().trim().max(100).optional(),
 });

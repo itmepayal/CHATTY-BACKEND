@@ -108,6 +108,21 @@ export const isUserViewingChat = async (receiverId, senderId) => {
   return sockets.some((s) => s.data.activeChatId === senderId.toString());
 };
 
+export const emitToChatViewers = async (targetUserId, eventName, payload) => {
+  if (!targetUserId || !eventName) return;
+  try {
+    const targetStr = String(targetUserId);
+    const sockets = await io.fetchSockets();
+    for (const s of sockets) {
+      if (s.data?.activeChatId && String(s.data.activeChatId) === targetStr) {
+        s.emit(eventName, payload);
+      }
+    }
+  } catch (err) {
+    console.warn(`[socket] emitToChatViewers(${eventName}) failed:`, err?.message);
+  }
+};
+
 export const disconnectUser = (userId) => {
   if (!userId) return;
   io.in(String(userId)).disconnectSockets(true);

@@ -9,7 +9,11 @@ import {
   isValidObjectId,
   toObjectId,
 } from "../../../../shared/utils/object-id.util.js";
-import { assertValidCipher, sanitizeAndValidateEnvelopes } from "../../utils/e2ee.js";
+import {
+  assertValidCipher,
+  parseEncryptionVersion,
+  sanitizeAndValidateEnvelopes,
+} from "../../utils/e2ee.js";
 import { isExpired, isParticipantOf } from "../../utils/message-helpers.js";
 import { MAX_FORWARD_TARGETS } from "../../constants/messages.constants.js";
 
@@ -116,7 +120,13 @@ export const forwardMessage = async (
 
         data.text = enc.text;
         data.e2ee = true;
+        data.encryptionVersion = parseEncryptionVersion(enc.encryptionVersion, true);
         data.iv = enc.iv;
+        if (enc.senderDeviceId) data.senderDeviceId = String(enc.senderDeviceId).trim().slice(0, 128);
+        if (enc.keyVersion != null && Number.isInteger(Number(enc.keyVersion)) && Number(enc.keyVersion) >= 1) {
+          data.keyVersion = Number(enc.keyVersion);
+        }
+        if (enc.algorithm) data.algorithm = String(enc.algorithm).trim().slice(0, 64);
         if (sanitizedEnvelopes.length > 0) {
           data.keyEnvelopes = sanitizedEnvelopes;
         }

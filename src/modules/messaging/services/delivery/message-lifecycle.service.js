@@ -11,6 +11,7 @@ import { assertCanMessage } from "../../utils/chat-guard.js";
 import { assertE2EEReady } from "../core/message.service.js";
 import {
   parseBool,
+  parseEncryptionVersion,
   assertValidCipher,
   MAX_CIPHERTEXT_LENGTH,
   sanitizeAndValidateEnvelopes,
@@ -37,7 +38,7 @@ import * as notificationService from "../../../notifications/services/notificati
 export const editMessage = async (
   userId,
   messageId,
-  { text: rawText, encrypted, e2ee, iv, keyEnvelopes } = {},
+  { text: rawText, encrypted, e2ee, encryptionVersion, iv, keyEnvelopes, senderDeviceId, keyVersion, algorithm } = {},
 ) => {
   const text = rawText?.trim();
   const wantsE2EE = parseBool(encrypted ?? e2ee);
@@ -99,7 +100,9 @@ export const editMessage = async (
   }
 
   let sanitizedEnvelopes = [];
+  let parsedEncryptionVersion;
   if (wantsE2EE) {
+    parsedEncryptionVersion = parseEncryptionVersion(encryptionVersion, true);
     sanitizedEnvelopes = sanitizeAndValidateEnvelopes(keyEnvelopes, {
       senderId: userId,
       receiverId: message.receiverId,
@@ -110,7 +113,13 @@ export const editMessage = async (
   message.text = text;
   if (wantsE2EE) {
     message.iv = iv;
+    message.encryptionVersion = parsedEncryptionVersion;
     message.keyEnvelopes = sanitizedEnvelopes;
+    if (senderDeviceId) message.senderDeviceId = String(senderDeviceId).trim().slice(0, 128);
+    if (keyVersion != null && Number.isInteger(Number(keyVersion)) && Number(keyVersion) >= 1) {
+      message.keyVersion = Number(keyVersion);
+    }
+    if (algorithm) message.algorithm = String(algorithm).trim().slice(0, 64);
   }
   message.isEdited = true;
   message.editedAt = new Date();
@@ -123,6 +132,7 @@ export const editMessage = async (
         userId: String(env.userId),
         wrappedKey: env.wrappedKey,
         iv: env.iv,
+        ...(env.keyVersion ? { keyVersion: env.keyVersion } : {}),
       }))
     : [];
 
@@ -134,7 +144,11 @@ export const editMessage = async (
     ...(wantsE2EE
       ? {
           encrypted: true,
+          encryptionVersion: message.encryptionVersion || 1,
           iv: message.iv,
+          ...(message.senderDeviceId ? { senderDeviceId: message.senderDeviceId } : {}),
+          ...(message.keyVersion ? { keyVersion: message.keyVersion } : {}),
+          ...(message.algorithm ? { algorithm: message.algorithm } : {}),
           keyEnvelopes: formattedEnvelopes,
         }
       : {

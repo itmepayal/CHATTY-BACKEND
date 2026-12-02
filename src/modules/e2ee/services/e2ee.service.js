@@ -6,7 +6,10 @@ import * as userKeyRepository from "../../users/repositories/user-key.repository
 import * as groupKeyRepository from "../../groups/repositories/group-key.repository.js";
 import * as deviceKeyRepository from "../repositories/device-key.repository.js";
 import * as deviceLinkRepository from "../repositories/device-link.repository.js";
-import { io } from "../../../infrastructure/socket/socket.js";
+import {
+  emitToChatViewers,
+  io,
+} from "../../../infrastructure/socket/socket.js";
 import {
   E2EE_ERROR_MESSAGES,
   E2EE_RESET_CONFIRM_KEYWORD,
@@ -443,6 +446,11 @@ export const registerDevice = async (
       publicKey: device.publicKey,
       createdAt: device.createdAt,
     });
+    void emitToChatViewers(userId, "e2ee:device:changed", {
+      userId: String(userId),
+      type: "registered",
+      deviceId: device.deviceId,
+    });
   } catch (err) {
     console.warn(
       "[e2ee] Failed to emit device:registered socket event:",
@@ -454,6 +462,7 @@ export const registerDevice = async (
     deviceId: device.deviceId,
     deviceName: device.deviceName,
     publicKey: device.publicKey,
+    keyVersion: device.keyVersion || 1,
     isRevoked: device.isRevoked,
     lastActiveAt: device.lastActiveAt,
     createdAt: device.createdAt,
@@ -500,6 +509,7 @@ export const getDevices = async (userId, { includeRevoked = false } = {}) => {
       deviceId: d.deviceId,
       deviceName: d.deviceName,
       publicKey: d.publicKey,
+      keyVersion: d.keyVersion || 1,
       isRevoked: Boolean(d.isRevoked),
       lastActiveAt: d.lastActiveAt,
       createdAt: d.createdAt,
@@ -521,6 +531,11 @@ export const revokeDevice = async (userId, deviceId) => {
     io.to(String(userId)).emit("e2ee:device:revoked", {
       deviceId: updated.deviceId,
       revokedAt: updated.lastActiveAt || new Date(),
+    });
+    void emitToChatViewers(userId, "e2ee:device:changed", {
+      userId: String(userId),
+      type: "revoked",
+      deviceId: updated.deviceId,
     });
   } catch (err) {
     console.warn(
@@ -581,13 +596,23 @@ export const rotateDeviceKey = async (
       y: newPublicKey.y,
     },
     deviceName: deviceName || existing.deviceName,
+    incrementVersion: true,
   });
+
+  const nextVersion = updated.keyVersion || (existing.keyVersion || 1) + 1;
 
   try {
     io.to(String(userId)).emit("e2ee:device:rotated", {
       deviceId: updated.deviceId,
       publicKey: updated.publicKey,
+      keyVersion: nextVersion,
       rotatedAt: updated.lastActiveAt,
+    });
+    void emitToChatViewers(userId, "e2ee:device:changed", {
+      userId: String(userId),
+      type: "rotated",
+      deviceId: updated.deviceId,
+      keyVersion: nextVersion,
     });
   } catch (err) {
     console.warn(
@@ -601,6 +626,7 @@ export const rotateDeviceKey = async (
     deviceId: updated.deviceId,
     deviceName: updated.deviceName,
     publicKey: updated.publicKey,
+    keyVersion: nextVersion,
     lastActiveAt: updated.lastActiveAt,
   };
 };
@@ -654,6 +680,7 @@ export const getDevicesPublicKeys = async (userIds) => {
         deviceId: device.deviceId,
         deviceName: device.deviceName,
         publicKey: device.publicKey,
+        keyVersion: device.keyVersion || 1,
       });
     }
   }
@@ -668,6 +695,7 @@ export const getDevicesPublicKeys = async (userIds) => {
           deviceId: "default",
           deviceName: "Primary Device",
           publicKey: primaryUser.publicKey,
+          keyVersion: 1,
         });
       }
     }
@@ -681,6 +709,7 @@ export const getDevicesPublicKeys = async (userIds) => {
         deviceId: d.deviceId,
         deviceName: d.deviceName,
         publicKey: d.publicKey,
+        keyVersion: d.keyVersion || 1,
       });
     }
   }
@@ -703,6 +732,13 @@ export const requestDeviceLink = async (
   userId,
   { ephemeralPublicKey, deviceId, deviceName },
 ) => {
+  if (!deviceId || deviceId === "device-session-fallback") {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Static fallback device ID is not permitted.",
+    );
+  }
+
   const user = await userKeyRepository.findE2EEStatus(userId);
   if (!user) {
     throw new ApiError(
@@ -725,13 +761,10 @@ export const requestDeviceLink = async (
     expiresAt,
   });
 
-  console.log("[e2ee:device-link:create] Session created:", {
-    userId: String(userId),
+  console.log("[e2ee:device-link:create]", {
     linkSessionId,
-    storedCode: linkingPin,
-    createdAt: new Date().toISOString(),
+    status: "pending",
     expiresAt: expiresAt.toISOString(),
-    now: new Date().toISOString(),
   });
 
   try {
@@ -796,17 +829,13 @@ export const lookupPendingLinkSession = async (userId, linkingPin) => {
     .replace(/[\s-]+/g, "");
   const now = new Date();
 
-  console.log("[e2ee:device-link:lookup] Session lookup requested:", {
-    userId: String(userId),
-    receivedCode: linkingPin,
-    normalizedCode: cleanPin,
-    now: now.toISOString(),
+  console.log("[e2ee:device-link:lookup]", {
+    status: "requested",
   });
 
   if (!cleanPin || cleanPin.length !== 6 || !/^\d{6}$/.test(cleanPin)) {
-    console.log("[e2ee:device-link:lookup] Invalid PIN format:", {
-      receivedCode: linkingPin,
-      cleanPin,
+    console.log("[e2ee:device-link:lookup]", {
+      status: "invalid_format",
     });
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
@@ -817,10 +846,8 @@ export const lookupPendingLinkSession = async (userId, linkingPin) => {
   const session = await deviceLinkRepository.findSessionByPin(userId, cleanPin);
 
   if (!session) {
-    console.log("[e2ee:device-link:lookup] Session not found:", {
-      userId: String(userId),
-      cleanPin,
-      now: now.toISOString(),
+    console.log("[e2ee:device-link:lookup]", {
+      status: "not_found",
     });
     throw new ApiError(
       StatusCodes.NOT_FOUND,
@@ -828,21 +855,15 @@ export const lookupPendingLinkSession = async (userId, linkingPin) => {
     );
   }
 
-  console.log("[e2ee:device-link:lookup] Session found:", {
-    userId: String(userId),
+  console.log("[e2ee:device-link:lookup]", {
     linkSessionId: session.linkSessionId,
-    storedCode: session.linkingPin,
     status: session.status,
-    createdAt: session.createdAt,
-    expiresAt: session.expiresAt,
-    now: now.toISOString(),
   });
 
   if (now > new Date(session.expiresAt) || session.status === "expired") {
-    console.log("[e2ee:device-link:lookup] Session expired:", {
+    console.log("[e2ee:device-link:lookup]", {
       linkSessionId: session.linkSessionId,
-      expiresAt: session.expiresAt,
-      now: now.toISOString(),
+      status: "expired",
     });
     throw new ApiError(
       StatusCodes.GONE,
@@ -851,8 +872,9 @@ export const lookupPendingLinkSession = async (userId, linkingPin) => {
   }
 
   if (session.status === "cancelled") {
-    console.log("[e2ee:device-link:lookup] Session cancelled:", {
+    console.log("[e2ee:device-link:lookup]", {
       linkSessionId: session.linkSessionId,
+      status: "cancelled",
     });
     throw new ApiError(
       StatusCodes.GONE,
@@ -861,8 +883,9 @@ export const lookupPendingLinkSession = async (userId, linkingPin) => {
   }
 
   if (session.status === "approved") {
-    console.log("[e2ee:device-link:lookup] Session already approved:", {
+    console.log("[e2ee:device-link:lookup]", {
       linkSessionId: session.linkSessionId,
+      status: "already_approved",
     });
     throw new ApiError(
       StatusCodes.CONFLICT,
@@ -914,13 +937,9 @@ export const approveDeviceLink = async (
         .replace(/[\s-]+/g, "")
     : undefined;
 
-  console.log("[e2ee:device-link:approve] Session approval requested:", {
-    userId: String(userId),
-    linkSessionId,
-    receivedCode: linkingPin,
-    cleanCode: cleanPin,
-    approverDeviceId,
-    now: now.toISOString(),
+  console.log("[e2ee:device-link:approve]", {
+    linkSessionId: linkSessionId || null,
+    status: "requested",
   });
 
   let session = null;
@@ -931,11 +950,9 @@ export const approveDeviceLink = async (
   }
 
   if (!session) {
-    console.log("[e2ee:device-link:approve] Session not found:", {
-      userId: String(userId),
-      linkSessionId,
-      cleanPin,
-      now: now.toISOString(),
+    console.log("[e2ee:device-link:approve]", {
+      linkSessionId: linkSessionId || null,
+      status: "not_found",
     });
     throw new ApiError(
       StatusCodes.NOT_FOUND,
@@ -943,20 +960,15 @@ export const approveDeviceLink = async (
     );
   }
 
-  console.log("[e2ee:device-link:approve] Session found:", {
-    userId: String(userId),
+  console.log("[e2ee:device-link:approve]", {
     linkSessionId: session.linkSessionId,
-    storedCode: session.linkingPin,
     status: session.status,
-    createdAt: session.createdAt,
-    expiresAt: session.expiresAt,
-    now: now.toISOString(),
   });
 
   if (String(session.userId) !== String(userId)) {
-    console.log("[e2ee:device-link:approve] User mismatch:", {
-      sessionUserId: String(session.userId),
-      authUserId: String(userId),
+    console.log("[e2ee:device-link:approve]", {
+      linkSessionId: session.linkSessionId,
+      status: "forbidden",
     });
     throw new ApiError(
       StatusCodes.FORBIDDEN,
@@ -965,10 +977,9 @@ export const approveDeviceLink = async (
   }
 
   if (now > new Date(session.expiresAt) || session.status === "expired") {
-    console.log("[e2ee:device-link:approve] Session expired:", {
+    console.log("[e2ee:device-link:approve]", {
       linkSessionId: session.linkSessionId,
-      expiresAt: session.expiresAt,
-      now: now.toISOString(),
+      status: "expired",
     });
     throw new ApiError(
       StatusCodes.GONE,
@@ -977,8 +988,9 @@ export const approveDeviceLink = async (
   }
 
   if (session.status === "cancelled") {
-    console.log("[e2ee:device-link:approve] Session cancelled:", {
+    console.log("[e2ee:device-link:approve]", {
       linkSessionId: session.linkSessionId,
+      status: "cancelled",
     });
     throw new ApiError(
       StatusCodes.GONE,
@@ -988,14 +1000,10 @@ export const approveDeviceLink = async (
 
   if (session.status === "approved") {
     // Idempotent retry: if already approved by this approver or payload already set
-    console.log(
-      "[e2ee:device-link:approve] Session already approved (idempotent check):",
-      {
-        linkSessionId: session.linkSessionId,
-        sessionApproverDeviceId: session.approverDeviceId,
-        approverDeviceId,
-      },
-    );
+    console.log("[e2ee:device-link:approve]", {
+      linkSessionId: session.linkSessionId,
+      status: "already_approved",
+    });
     if (
       session.approverDeviceId === approverDeviceId ||
       (!session.approverDeviceId && session.encryptedPayload)
@@ -1025,10 +1033,9 @@ export const approveDeviceLink = async (
     approverDeviceId,
   });
 
-  console.log("[e2ee:device-link:approve] Session approved successfully:", {
+  console.log("[e2ee:device-link:approve]", {
     linkSessionId: session.linkSessionId,
-    approverDeviceId,
-    now: new Date().toISOString(),
+    status: "approved",
   });
 
   try {
@@ -1115,6 +1122,7 @@ const e2eeService = {
   heartbeatDevice,
   getDevices,
   revokeDevice,
+  rotateDeviceKey,
   getDevicesPublicKeys,
   requestDeviceLink,
   getDeviceLinkStatus,

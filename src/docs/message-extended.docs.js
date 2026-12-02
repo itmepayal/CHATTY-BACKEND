@@ -131,9 +131,24 @@
  *               encrypted:
  *                 type: boolean
  *                 description: Set true when editing an E2EE message
+ *               e2ee:
+ *                 type: boolean
+ *               encryptionVersion:
+ *                 type: integer
+ *                 example: 1
  *               iv:
  *                 type: string
  *                 description: IV string for E2EE messages
+ *               senderDeviceId:
+ *                 type: string
+ *               keyVersion:
+ *                 type: integer
+ *               algorithm:
+ *                 type: string
+ *               keyEnvelopes:
+ *                 type: array
+ *                 items:
+ *                   $ref: '#/components/schemas/MessageKeyEnvelope'
  *     responses:
  *       200:
  *         description: Message edited (or no changes)
@@ -682,8 +697,15 @@
  *               clientId: { type: string }
  *               e2ee: { type: boolean }
  *               encrypted: { type: boolean }
+ *               encryptionVersion: { type: integer, example: 1 }
  *               iv: { type: string }
- *               keyEnvelopes: { type: array, items: { type: object } }
+ *               senderDeviceId: { type: string }
+ *               keyVersion: { type: integer }
+ *               algorithm: { type: string }
+ *               keyEnvelopes:
+ *                 type: array
+ *                 items:
+ *                   $ref: '#/components/schemas/MessageKeyEnvelope'
  *               isGroup: { type: boolean }
  *               groupId: { type: string }
  *     responses:

@@ -10,6 +10,16 @@
  *         senderId: { type: string }
  *         receiverId: { type: string }
  *         text: { type: string, example: "Hey, how are you?" }
+ *         encrypted: { type: boolean, example: true }
+ *         encryptionVersion: { type: integer, example: 1, nullable: true }
+ *         iv: { type: string, nullable: true }
+ *         senderDeviceId: { type: string, nullable: true }
+ *         keyVersion: { type: integer, nullable: true }
+ *         algorithm: { type: string, example: ECDH-P256-HKDF-AES-256-GCM, nullable: true }
+ *         keyEnvelopes:
+ *           type: array
+ *           items:
+ *             $ref: '#/components/schemas/MessageKeyEnvelope'
  *         image:
  *           type: object
  *           nullable: true
@@ -134,6 +144,16 @@
  *             type: object
  *             properties:
  *               text: { type: string }
+ *               encrypted: { type: boolean }
+ *               e2ee: { type: boolean }
+ *               encryptionVersion: { type: integer, example: 1 }
+ *               iv: { type: string }
+ *               senderDeviceId: { type: string }
+ *               keyVersion: { type: integer }
+ *               algorithm: { type: string }
+ *               keyEnvelopes:
+ *                 type: string
+ *                 description: JSON-encoded array of MessageKeyEnvelope objects in multipart/form-data (or array in JSON)
  *               image:
  *                 type: string
  *                 format: binary

@@ -3,7 +3,7 @@ import { toObjectId } from "../../../shared/utils/object-id.util.js";
 
 export const upsertDeviceKey = async (
   userId,
-  { deviceId, publicKey, deviceName },
+  { deviceId, publicKey, deviceName, incrementVersion = false },
   options = {},
 ) => {
   const query = DeviceKey.findOneAndUpdate(
@@ -18,8 +18,10 @@ export const upsertDeviceKey = async (
         isRevoked: false,
         lastActiveAt: new Date(),
       },
+      ...(incrementVersion ? { $inc: { keyVersion: 1 } } : {}),
       $setOnInsert: {
         createdAt: new Date(),
+        ...(incrementVersion ? {} : { keyVersion: 1 }),
       },
     },
     {
@@ -50,7 +52,7 @@ export const findActiveDevicesForUser = async (userId, options = {}) => {
   const query = DeviceKey.find({
     userId: toObjectId(userId),
     isRevoked: false,
-  }).select("userId deviceId publicKey deviceName lastActiveAt createdAt");
+  }).select("userId deviceId publicKey deviceName keyVersion lastActiveAt createdAt");
 
   if (options.session) query.session(options.session);
 
@@ -60,7 +62,7 @@ export const findActiveDevicesForUser = async (userId, options = {}) => {
 export const findAllDevicesForUser = async (userId, options = {}) => {
   const query = DeviceKey.find({
     userId: toObjectId(userId),
-  }).select("userId deviceId publicKey deviceName isRevoked lastActiveAt createdAt");
+  }).select("userId deviceId publicKey deviceName keyVersion isRevoked lastActiveAt createdAt");
 
   if (options.session) query.session(options.session);
 
@@ -72,7 +74,7 @@ export const findActiveDevicesForUsers = async (userIds, options = {}) => {
   const query = DeviceKey.find({
     userId: { $in: objectIds },
     isRevoked: false,
-  }).select("userId deviceId publicKey deviceName lastActiveAt createdAt");
+  }).select("userId deviceId publicKey deviceName keyVersion lastActiveAt createdAt");
 
   if (options.session) query.session(options.session);
 

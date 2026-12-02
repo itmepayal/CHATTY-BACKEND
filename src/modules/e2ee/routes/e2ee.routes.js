@@ -6,6 +6,10 @@ import {
   e2eeBackupLimiter,
   e2eeResetLimiter,
   e2eePublicKeysLimiter,
+  e2eeDeviceRotateLimiter,
+  e2eeLinkRequestLimiter,
+  e2eeLinkPinLookupLimiter,
+  e2eeLinkApproveLimiter,
 } from "../../../middlewares/rateLimit/index.js";
 import e2eeController from "../controllers/e2ee.controller.js";
 import {
@@ -97,6 +101,7 @@ router.delete(
 
 router.post(
   "/devices/rotate",
+  e2eeDeviceRotateLimiter,
   validate(rotateDeviceSchema, "body"),
   e2eeController.rotateDeviceKey,
 );
@@ -111,6 +116,7 @@ router.post(
 // Device Linking Routes for Automatic Key Sharing Between Trusted Devices
 router.post(
   "/devices/link/request",
+  e2eeLinkRequestLimiter,
   validate(requestDeviceLinkSchema, "body"),
   e2eeController.requestDeviceLink,
 );
@@ -123,12 +129,14 @@ router.get(
 
 router.get(
   "/devices/link/pin/:linkingPin",
+  e2eeLinkPinLookupLimiter,
   validate(linkingPinParamSchema, "params"),
   e2eeController.lookupPendingLinkSession,
 );
 
 router.post(
   "/devices/link/approve",
+  e2eeLinkApproveLimiter,
   validate(approveDeviceLinkSchema, "body"),
   e2eeController.approveDeviceLink,
 );

@@ -12,6 +12,10 @@ import {
 } from "../../../../shared/utils/object-id.util.js";
 import { formatMessage } from "../../utils/message-helpers.js";
 import { formatGroupMessage } from "../../../groups/services/group.service.js";
+import {
+  parseEncryptionVersion,
+  sanitizeAndValidateEnvelopes,
+} from "../../utils/e2ee.js";
 
 export const getThread = async ({
   userId,
@@ -329,6 +333,15 @@ export const sendThreadReply = async ({
     }
   }
 
+  const sanitizedEnvelopes =
+    isDirectE2EE && payloadData.keyEnvelopes
+      ? sanitizeAndValidateEnvelopes(payloadData.keyEnvelopes, {
+          senderId: userId,
+          receiverId: peerId,
+          requireReceiverEnvelope: true,
+        })
+      : undefined;
+
   const reply = await Message.create({
     senderId: toObjectId(userId),
     receiverId: toObjectId(peerId),
@@ -349,10 +362,24 @@ export const sendThreadReply = async ({
           : "text"),
     clientId: payloadData.clientId,
     e2ee: isDirectE2EE,
+    ...(isDirectE2EE
+      ? {
+          encryptionVersion: parseEncryptionVersion(payloadData.encryptionVersion, true),
+          ...(payloadData.senderDeviceId
+            ? { senderDeviceId: String(payloadData.senderDeviceId).trim().slice(0, 128) }
+            : {}),
+          ...(payloadData.keyVersion != null &&
+          Number.isInteger(Number(payloadData.keyVersion)) &&
+          Number(payloadData.keyVersion) >= 1
+            ? { keyVersion: Number(payloadData.keyVersion) }
+            : {}),
+          ...(payloadData.algorithm
+            ? { algorithm: String(payloadData.algorithm).trim().slice(0, 64) }
+            : {}),
+        }
+      : {}),
     iv: payloadData.iv || undefined,
-    keyEnvelopes: Array.isArray(payloadData.keyEnvelopes)
-      ? payloadData.keyEnvelopes
-      : undefined,
+    keyEnvelopes: sanitizedEnvelopes,
     status: "sent",
   });
 

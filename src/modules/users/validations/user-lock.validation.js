@@ -1,21 +1,35 @@
 import { z } from "zod";
 
+const pinStringSchema = z
+  .string({ required_error: "PIN must be a string." })
+  .regex(/^\d{4,6}$/, "PIN must be 4 to 6 digits.");
+
+const deviceIdSchema = z.string().trim().min(1).max(160).optional();
+const platformSchema = z.string().trim().min(1).max(40).optional();
+
 export const verifyLockPinSchema = z.object({
-  pin: z.string().regex(/^\d{4}$/, "PIN must be exactly 4 digits."),
+  pin: pinStringSchema,
   chatId: z.string().optional(),
   scope: z.string().optional(),
+  deviceId: deviceIdSchema,
+  platform: platformSchema,
 });
 
 export const setupLockPinSchema = z.object({
-  pin: z.string().regex(/^\d{4}$/, "PIN must be exactly 4 digits."),
+  pin: pinStringSchema,
   timeout: z.enum(["immediately", "1m", "5m", "15m", "1h"]).optional(),
+  scope: z.string().optional(),
+  deviceId: deviceIdSchema,
+  platform: platformSchema,
 });
 
 export const disableLockPinSchema = z
   .object({
-    pin: z.string().regex(/^\d{4}$/, "PIN must be exactly 4 digits.").optional(),
+    pin: pinStringSchema.optional(),
     password: z.string().optional(),
     unlockToken: z.string().optional(),
+    deviceId: deviceIdSchema,
+    platform: platformSchema,
   })
   .refine(
     (data) => Boolean(data.pin || data.password || data.unlockToken),

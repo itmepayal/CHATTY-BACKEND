@@ -32,9 +32,19 @@
  *             required: [publicKey]
  *             properties:
  *               publicKey:
+ *                 $ref: '#/components/schemas/ECPublicJwk'
+ *               deviceId:
  *                 type: string
- *                 description: Base64-encoded public key (e.g. RSA-OAEP 2048-bit)
- *                 example: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A...
+ *                 description: Optional deviceId to register/sync alongside User.publicKey
+ *               deviceName:
+ *                 type: string
+ *               syncDevices:
+ *                 type: boolean
+ *                 description: Set true when rotating/replacing to sync active DeviceKey entries
+ *               replace:
+ *                 type: boolean
+ *               password:
+ *                 type: string
  *     responses:
  *       200:
  *         description: Public key saved
@@ -55,6 +65,8 @@
  *               $ref: '#/components/schemas/ErrorResponse'
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
+ *       409:
+ *         description: Existing key or active device conflict without explicit replacement/sync
  *       429:
  *         $ref: '#/components/responses/TooManyRequests'
  *

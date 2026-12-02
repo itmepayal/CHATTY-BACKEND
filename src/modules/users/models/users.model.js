@@ -487,6 +487,28 @@ const UserSchema = new mongoose.Schema(
       select: false,
     },
 
+    deviceAppLocks: {
+      type: [
+        {
+          deviceId: { type: String, required: true, trim: true },
+          platform: { type: String, default: "unknown", trim: true },
+          enabled: { type: Boolean, default: false },
+          timeout: {
+            type: String,
+            enum: ["immediately", "1m", "5m", "15m", "1h"],
+            default: "immediately",
+          },
+          pinHash: { type: String, default: null },
+          lockFailedAttempts: { type: Number, default: 0 },
+          lockoutUntil: { type: Date, default: null },
+          lockEpoch: { type: Number, default: 0 },
+          updatedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+      select: false,
+    },
+
     lockedChats: [
       {
         type: String,
@@ -694,6 +716,7 @@ const UserSchema = new mongoose.Schema(
         delete ret.lockFailedAttempts;
         delete ret.lockoutUntil;
         delete ret.lockEpoch;
+        delete ret.deviceAppLocks;
         return ret;
       },
     },
@@ -717,6 +740,7 @@ const UserSchema = new mongoose.Schema(
         delete ret.lockFailedAttempts;
         delete ret.lockoutUntil;
         delete ret.lockEpoch;
+        delete ret.deviceAppLocks;
         return ret;
       },
     },

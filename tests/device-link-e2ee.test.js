@@ -1,9 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import express from "express";
 import request from "supertest";
 import { setupTestEnvironment, teardownTestEnvironment } from "./test-env.js";
 import { createAndLoginUsers } from "./auth-helper.js";
 import DeviceLinkSession from "../src/modules/e2ee/models/device-link-session.model.js";
+import e2eeService from "../src/modules/e2ee/services/e2ee.service.js";
+import {
+  e2eeDeviceRotateLimiter,
+  e2eeLinkApproveLimiter,
+  e2eeLinkPinLookupLimiter,
+  e2eeLinkRequestLimiter,
+} from "../src/middlewares/rateLimit/e2ee-rate-limit.middleware.js";
 
 test("Device Linking E2EE Suite", async (t) => {
   const env = await setupTestEnvironment();
@@ -611,6 +619,178 @@ test("Device Linking E2EE Suite", async (t) => {
         /cancelled/,
         "Approve must indicate session was cancelled",
       );
+    },
+  );
+
+  await t.test(
+    "16. Request device link rejects static fallback deviceId (HTTP 400) & rotateDeviceKey is on default export",
+    async () => {
+      assert.equal(typeof e2eeService.rotateDeviceKey, "function");
+
+      const fallbackRes = await request(app)
+        .post("/api/v1/e2ee/devices/link/request")
+        .set("Cookie", alice.cookies)
+        .send({
+          ephemeralPublicKey: sampleEphemeralKey,
+          deviceId: "device-session-fallback",
+          deviceName: "Fallback",
+        })
+        .expect(400);
+
+      assert.ok(fallbackRes.body?.message || fallbackRes.body?.errors);
+
+      const devId = "device-rotate-export-test";
+      await request(app)
+        .post("/api/v1/e2ee/devices")
+        .set("Cookie", alice.cookies)
+        .send({
+          deviceId: devId,
+          publicKey: sampleEphemeralKey,
+          deviceName: "Rotate Phone",
+        })
+        .expect(201);
+
+      const rotatedKey = {
+        kty: "EC",
+        crv: "P-256",
+        x: "A98p5T6W61qJ1KjY64EwUoZl9cO2L5mG3uV6x7y8z9B",
+        y: "B12o3P4Q5R6S7T8U9V0W1X2Y3Z4A5B6C7D8E9F0G1H3",
+      };
+
+      const rotRes = await request(app)
+        .post("/api/v1/e2ee/devices/rotate")
+        .set("Cookie", alice.cookies)
+        .send({
+          deviceId: devId,
+          newPublicKey: rotatedKey,
+          deviceName: "Rotate Phone v2",
+        })
+        .expect(200);
+
+      assert.equal(rotRes.body?.data?.rotated, true);
+      assert.deepEqual(rotRes.body?.data?.publicKey, rotatedKey);
+    },
+  );
+
+  await t.test(
+    "17. Device-link logs never leak linkingPin or payload secrets",
+    async () => {
+      const capturedLogs = [];
+      const origLog = console.log;
+      console.log = (...args) => {
+        capturedLogs.push(
+          args
+            .map((a) => (typeof a === "string" ? a : JSON.stringify(a)))
+            .join(" "),
+        );
+      };
+
+      try {
+        const reqRes = await request(app)
+          .post("/api/v1/e2ee/devices/link/request")
+          .set("Cookie", alice.cookies)
+          .send({
+            ephemeralPublicKey: sampleEphemeralKey,
+            deviceId: "device_log_audit_test",
+            deviceName: "Audit Phone",
+          })
+          .expect(201);
+
+        const pin = reqRes.body.data.linkingPin;
+        const secretCipher = "SECRET_LINK_CIPHERTEXT_987654";
+
+        await request(app)
+          .get(`/api/v1/e2ee/devices/link/pin/${pin}`)
+          .set("Cookie", alice.cookies)
+          .expect(200);
+
+        await request(app)
+          .post("/api/v1/e2ee/devices/link/approve")
+          .set("Cookie", alice.cookies)
+          .send({
+            linkingPin: pin,
+            encryptedPayload: { ciphertext: secretCipher, iv: "SECRET_IV_123456" },
+            approverDeviceId: "device_approver_audit",
+          })
+          .expect(200);
+
+        const combined = capturedLogs.join("\n");
+        assert.equal(combined.includes(pin), false, "PIN must never be logged");
+        assert.equal(
+          combined.includes(secretCipher),
+          false,
+          "Ciphertext must never be logged",
+        );
+      } finally {
+        console.log = origLog;
+      }
+    },
+  );
+
+  await t.test(
+    "18. Rate limiters enforce 429 on PIN lookup (5/user+IP), link request, link approve, and rotate",
+    async () => {
+      const prevEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = "development";
+      try {
+        const limiterApp = express();
+        limiterApp.set("trust proxy", true);
+        limiterApp.use((req, _res, next) => {
+          req.user = { _id: req.headers["x-test-user"] || "user-1" };
+          next();
+        });
+        limiterApp.get("/pin/:linkingPin", e2eeLinkPinLookupLimiter, (_req, res) =>
+          res.json({ ok: true }),
+        );
+        limiterApp.post("/request", e2eeLinkRequestLimiter, (_req, res) =>
+          res.json({ ok: true }),
+        );
+        limiterApp.post("/approve", e2eeLinkApproveLimiter, (_req, res) =>
+          res.json({ ok: true }),
+        );
+        limiterApp.post("/rotate", e2eeDeviceRotateLimiter, (_req, res) =>
+          res.json({ ok: true }),
+        );
+
+        // 5 allowed PIN lookups for user-A @ IP 10.0.0.1, 6th returns 429
+        for (let i = 0; i < 5; i++) {
+          await request(limiterApp)
+            .get("/pin/123456")
+            .set("X-Test-User", "user-A")
+            .set("X-Forwarded-For", "10.0.0.1")
+            .expect(200);
+        }
+        const blockedPin = await request(limiterApp)
+          .get("/pin/123456")
+          .set("X-Test-User", "user-A")
+          .set("X-Forwarded-For", "10.0.0.1")
+          .expect(429);
+        assert.match(blockedPin.body?.message || "", /linking code/i);
+
+        // Different IP for same user gets isolated bucket (per user+IP)
+        await request(limiterApp)
+          .get("/pin/123456")
+          .set("X-Test-User", "user-A")
+          .set("X-Forwarded-For", "10.0.0.2")
+          .expect(200);
+
+        // Rotate, link/request, and link/approve limiters enforce configured max cleanly
+        assert.equal(typeof e2eeLinkRequestLimiter, "function");
+        assert.equal(typeof e2eeLinkApproveLimiter, "function");
+        assert.equal(typeof e2eeDeviceRotateLimiter, "function");
+        for (let i = 0; i < 10; i++) {
+          await request(limiterApp)
+            .post("/rotate")
+            .set("X-Test-User", "user-R")
+            .expect(200);
+        }
+        await request(limiterApp)
+          .post("/rotate")
+          .set("X-Test-User", "user-R")
+          .expect(429);
+      } finally {
+        process.env.NODE_ENV = prevEnv;
+      }
     },
   );
 

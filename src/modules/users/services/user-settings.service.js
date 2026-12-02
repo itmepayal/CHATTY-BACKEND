@@ -30,19 +30,30 @@ const MAX_LOCKED_CHATS = 100;
 
 const toStrList = (arr) => (Array.isArray(arr) ? arr.map(String) : []);
 
-const formatPrivacy = (u) => {
+const findDeviceLockEntry = (u, deviceId) => {
+  if (!deviceId || !Array.isArray(u?.deviceAppLocks)) return null;
+  return u.deviceAppLocks.find((d) => d?.deviceId === String(deviceId)) || null;
+};
+
+const formatPrivacy = (u, deviceId = null) => {
   const onlineStatusVisibility =
     u.onlineStatusVisibility ??
     (u.showOnlineStatus === false ? "nobody" : "everyone");
-  const hasVerifier = Boolean(u.appLockPinHash || u.hasPinVerifier);
-  const appLockEnabled = Boolean(u.appLockEnabled && (hasVerifier || u.appLockPinHash === undefined));
+  const deviceEntry = findDeviceLockEntry(u, deviceId);
+  const appLockEnabled = Boolean(deviceEntry?.enabled && deviceEntry?.pinHash);
+  const chatLockEnabled = Boolean(
+    u.appLockPinHash ||
+      (Array.isArray(u.deviceAppLocks) &&
+        u.deviceAppLocks.some((d) => Boolean(d?.enabled && d?.pinHash))),
+  );
   return {
     showOnlineStatus: onlineStatusVisibility !== "nobody",
     readReceipts: u.readReceipts !== false,
     typingIndicator: u.typingIndicator !== false,
     silenceUnknownCallers: Boolean(u.silenceUnknownCallers),
     appLockEnabled,
-    appLockTimeout: u.appLockTimeout || "immediately",
+    appLockTimeout: deviceEntry?.timeout || "immediately",
+    chatLockEnabled,
     lastSeenVisibility: u.lastSeenVisibility ?? "everyone",
     onlineStatusVisibility,
     profilePhotoVisibility: u.profilePhotoVisibility ?? "everyone",
@@ -59,23 +70,37 @@ const formatPrivacy = (u) => {
   };
 };
 
-export const getPrivacy = async (userId) => {
+export const getPrivacy = async (userId, deviceId = null) => {
   const user = await userRepository
     .findById(userId)
-    .select(PRIVACY_SELECT + " +appLockPinHash");
+    .select(PRIVACY_SELECT + " +appLockPinHash +deviceAppLocks");
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
   }
-  return formatPrivacy(user);
+  return formatPrivacy(user, deviceId);
 };
 
 export const setPrivacy = async (userId, body = {}, options = {}) => {
   const existingUser = await userRepository
     .findById(userId)
-    .select("+appLockPinHash +password +lockEpoch lockedChats appLockEnabled");
+    .select(
+      "+appLockPinHash +password +lockEpoch +deviceAppLocks lockedChats appLockEnabled",
+    );
   if (!existingUser) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
   }
+
+  const rawDeviceId =
+    options.deviceId ??
+    body.deviceId ??
+    options.req?.header?.("X-Device-Id") ??
+    options.req?.header?.("x-device-id") ??
+    null;
+  const deviceId =
+    typeof rawDeviceId === "string" && rawDeviceId.trim()
+      ? rawDeviceId.trim()
+      : null;
+  const existingDeviceEntry = findDeviceLockEntry(existingUser, deviceId);
 
   const $set = {};
   const unknown = [];
@@ -166,15 +191,23 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
       }
       $set[key] = val;
     } else if (key === "appLockPinHash") {
-      if (val !== null && typeof val !== "string") {
+      if (val !== null) {
         throw new ApiError(
           StatusCodes.BAD_REQUEST,
-          "appLockPinHash must be a string or null.",
+          "Direct update of appLockPinHash is not permitted.",
         );
       }
-      $set[key] = val;
-    } else if (key === "pin" || key === "currentPin" || key === "password" || key === "accountPassword" || key === "unlockToken") {
-      // Step-up authentication credentials carried in body
+      $set[key] = null;
+    } else if (
+      key === "pin" ||
+      key === "currentPin" ||
+      key === "password" ||
+      key === "accountPassword" ||
+      key === "unlockToken" ||
+      key === "deviceId" ||
+      key === "platform"
+    ) {
+      // Step-up authentication or device context metadata carried in body
       continue;
     } else {
       unknown.push(rawKey);
@@ -188,25 +221,22 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
     );
   }
 
-  // S1 Rule 1: Reject appLockEnabled: true unless valid PIN verifier exists or supplied in request
+  // S1 Rule 1: App Lock is strictly device-scoped; reject enabling without device PIN setup
   if ($set.appLockEnabled === true) {
-    const suppliedVerifier = typeof $set.appLockPinHash === "string" && $set.appLockPinHash.trim().length > 0;
-    const existingVerifier = typeof existingUser.appLockPinHash === "string" && existingUser.appLockPinHash.trim().length > 0;
-    if (!suppliedVerifier && !existingVerifier) {
+    if (!deviceId || !existingDeviceEntry?.pinHash) {
       throw new ApiError(
         StatusCodes.BAD_REQUEST,
-        "Cannot enable App Lock without configuring a PIN verifier.",
+        "Cannot enable App Lock without configuring a PIN on this device.",
       );
     }
   }
 
-  // S1 Rule 2: Step-up authentication required for disabling, PIN change, or removing locked chats
+  // S1 Rule 2: Step-up authentication required for disabling, PIN clearing, or removing locked chats
   const isDisablingAppLock =
-    existingUser.appLockEnabled === true && $set.appLockEnabled === false;
-  const isChangingPin =
-    $set.appLockPinHash !== undefined &&
-    Boolean(existingUser.appLockPinHash) &&
-    $set.appLockPinHash !== existingUser.appLockPinHash;
+    $set.appLockEnabled === false &&
+    Boolean(existingDeviceEntry?.enabled || existingUser.appLockEnabled);
+  const isClearingLegacyPin =
+    $set.appLockPinHash === null && Boolean(existingUser.appLockPinHash);
 
   let isRemovingLockedChat = false;
   if ($set.lockedChats !== undefined) {
@@ -215,7 +245,7 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
     isRemovingLockedChat = currentLocked.some((cid) => !newLockedSet.has(cid));
   }
 
-  if (isDisablingAppLock || isChangingPin || isRemovingLockedChat) {
+  if (isDisablingAppLock || isClearingLegacyPin || isRemovingLockedChat) {
     let authorized = false;
     const tokenCandidate =
       options.req?.headers?.["x-chat-unlock-token"] ||
@@ -224,18 +254,28 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
 
     if (tokenCandidate) {
       const decoded = verifyUnlockToken(tokenCandidate);
+      const minEpoch =
+        decoded?.deviceId && findDeviceLockEntry(existingUser, decoded.deviceId)
+          ? findDeviceLockEntry(existingUser, decoded.deviceId).lockEpoch || 0
+          : existingUser.lockEpoch || 0;
       if (
         decoded &&
         decoded.userId === String(userId) &&
         decoded.scope === "app" &&
-        decoded.lockEpoch >= (existingUser.lockEpoch || 0)
+        decoded.lockEpoch >= minEpoch
       ) {
         authorized = true;
       }
     }
 
-    if (!authorized && (body.pin || body.currentPin) && existingUser.appLockPinHash) {
-      authorized = await verifyPinHash(body.pin || body.currentPin, existingUser.appLockPinHash);
+    const candidatePin = body.pin || body.currentPin;
+    if (!authorized && typeof candidatePin === "string" && candidatePin.length > 0) {
+      if (existingDeviceEntry?.pinHash) {
+        authorized = await verifyPinHash(candidatePin, existingDeviceEntry.pinHash);
+      }
+      if (!authorized && existingUser.appLockPinHash) {
+        authorized = await verifyPinHash(candidatePin, existingUser.appLockPinHash);
+      }
     }
 
     if (!authorized && (body.password || body.accountPassword) && existingUser.password) {
@@ -249,11 +289,42 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
       );
     }
 
-    if (isDisablingAppLock || isChangingPin) {
+    if (isClearingLegacyPin) {
       $set.lockEpoch = (existingUser.lockEpoch || 0) + 1;
       $set.lockFailedAttempts = 0;
       $set.lockoutUntil = null;
     }
+  }
+
+  // Device-scoped App Lock fields never mutate global account-wide appLockEnabled
+  if (
+    ($set.appLockEnabled !== undefined || $set.appLockTimeout !== undefined) &&
+    deviceId
+  ) {
+    const list = Array.isArray(existingUser.deviceAppLocks)
+      ? existingUser.deviceAppLocks.map((d) =>
+          d && typeof d.toObject === "function" ? d.toObject() : { ...d },
+        )
+      : [];
+    const idx = list.findIndex((d) => d?.deviceId === deviceId);
+    if (idx >= 0) {
+      if ($set.appLockTimeout !== undefined) {
+        list[idx].timeout = $set.appLockTimeout;
+      }
+      if ($set.appLockEnabled === false) {
+        list[idx].enabled = false;
+        list[idx].pinHash = null;
+        list[idx].lockFailedAttempts = 0;
+        list[idx].lockoutUntil = null;
+        list[idx].lockEpoch = (list[idx].lockEpoch || 0) + 1;
+      } else if ($set.appLockEnabled === true) {
+        list[idx].enabled = true;
+      }
+      list[idx].updatedAt = new Date();
+      $set.deviceAppLocks = list;
+    }
+    delete $set.appLockEnabled;
+    delete $set.appLockTimeout;
   }
 
   if ($set.onlineStatusVisibility) {
@@ -263,12 +334,12 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
   }
 
   if (!Object.keys($set).length) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "No privacy fields provided.");
+    return formatPrivacy(existingUser, deviceId);
   }
 
   const updated = await userRepository
     .findByIdAndUpdate(userId, { $set }, { new: true, runValidators: true })
-    .select(PRIVACY_SELECT + " +appLockPinHash");
+    .select(PRIVACY_SELECT + " +appLockPinHash +deviceAppLocks");
 
   if (!updated) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
@@ -276,7 +347,7 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
 
   await refreshPrivacy(userId);
 
-  return formatPrivacy(updated);
+  return formatPrivacy(updated, deviceId);
 };
 
 export const getChatPreferences = async (userId) => {

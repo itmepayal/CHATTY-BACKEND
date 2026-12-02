@@ -79,18 +79,25 @@ export const requireChatUnlocked = (chatIdParam = "id") => {
         });
       }
 
-      // Verify lockEpoch against user's current lockEpoch
-      const userDoc = await userRepository.findById(userId).select("+lockEpoch");
-      if (
-        userDoc &&
-        decoded.lockEpoch !== undefined &&
-        decoded.lockEpoch < (userDoc.lockEpoch || 0)
-      ) {
-        return res.status(StatusCodes.LOCKED).json({
-          success: false,
-          code: "CHAT_LOCKED",
-          message: "Unlock token has been invalidated.",
-        });
+      // Verify lockEpoch against matching device entry (if token is device-scoped) or user's global lockEpoch
+      const userDoc = await userRepository
+        .findById(userId)
+        .select("+lockEpoch +deviceAppLocks");
+      if (userDoc && decoded.lockEpoch !== undefined) {
+        const deviceEntry =
+          decoded.deviceId && Array.isArray(userDoc.deviceAppLocks)
+            ? userDoc.deviceAppLocks.find((d) => d?.deviceId === decoded.deviceId)
+            : null;
+        const currentEpoch = deviceEntry
+          ? deviceEntry.lockEpoch || 0
+          : userDoc.lockEpoch || 0;
+        if (decoded.lockEpoch < currentEpoch) {
+          return res.status(StatusCodes.LOCKED).json({
+            success: false,
+            code: "CHAT_LOCKED",
+            message: "Unlock token has been invalidated.",
+          });
+        }
       }
 
       // If token is bound to a sessionId and request has a sessionId, verify match

@@ -23,6 +23,11 @@ const DeviceKeySchema = new mongoose.Schema(
       default: "Web Browser",
       maxlength: 100,
     },
+    keyVersion: {
+      type: Number,
+      default: 1,
+      min: 1,
+    },
     isRevoked: {
       type: Boolean,
       default: false,

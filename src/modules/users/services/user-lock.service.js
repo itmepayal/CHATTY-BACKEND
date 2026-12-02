@@ -11,10 +11,35 @@ import {
 import { refreshPrivacy } from "../../../infrastructure/socket/socket.js";
 
 const getLockoutCooldownSeconds = (attempts) => {
-  if (attempts >= 7) return 300; // 5 minutes
-  if (attempts >= 6) return 60;  // 1 minute
-  if (attempts >= 5) return 30;  // 30 seconds
+  if (attempts >= 7) return 300;
+  if (attempts >= 6) return 60;
+  if (attempts >= 5) return 30;
   return 0;
+};
+
+const findDeviceEntry = (user, deviceId) => {
+  if (!deviceId || !Array.isArray(user?.deviceAppLocks)) return null;
+  return (
+    user.deviceAppLocks.find((d) => d?.deviceId === String(deviceId)) || null
+  );
+};
+
+const toPlainDeviceList = (list) =>
+  Array.isArray(list)
+    ? list.map((d) =>
+        d && typeof d.toObject === "function" ? d.toObject() : { ...d },
+      )
+    : [];
+
+const buildLockoutError = (remainingSeconds, msgPrefix) => {
+  const err = new ApiError(
+    StatusCodes.TOO_MANY_REQUESTS,
+    `${msgPrefix} ${remainingSeconds} seconds.`,
+  );
+  err.code = "LOCKED_OUT";
+  err.lockoutUntil = new Date(Date.now() + remainingSeconds * 1000);
+  err.remainingSeconds = remainingSeconds;
+  return err;
 };
 
 export const verifyLockPin = async ({
@@ -23,33 +48,130 @@ export const verifyLockPin = async ({
   chatId,
   scope,
   sessionId,
+  deviceId = null,
   ip = "unknown",
 }) => {
+  if (typeof pin !== "string") {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "PIN must be a string.");
+  }
+
   const user = await userRepository
     .findById(userId)
-    .select("+appLockPinHash +lockFailedAttempts +lockoutUntil +lockEpoch");
+    .select(
+      "+appLockPinHash +lockFailedAttempts +lockoutUntil +lockEpoch +deviceAppLocks",
+    );
 
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
   }
 
-  // 1. Lockout check
+  const targetScope = scope || (chatId ? String(chatId) : "app");
+  const cleanDeviceId =
+    typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : null;
+  const deviceEntry = findDeviceEntry(user, cleanDeviceId);
+
+  const useDeviceRecord = Boolean(
+    cleanDeviceId &&
+    (targetScope === "app" || (deviceEntry?.enabled && deviceEntry?.pinHash)),
+  );
+
+  if (useDeviceRecord) {
+    if (!deviceEntry || !deviceEntry.enabled || !deviceEntry.pinHash) {
+      throw new ApiError(
+        StatusCodes.BAD_REQUEST,
+        "App Lock PIN is not configured on this device.",
+      );
+    }
+
+    if (deviceEntry.lockoutUntil && deviceEntry.lockoutUntil > new Date()) {
+      const remainingSeconds = Math.max(
+        1,
+        Math.ceil(
+          (new Date(deviceEntry.lockoutUntil).getTime() - Date.now()) / 1000,
+        ),
+      );
+      throw buildLockoutError(remainingSeconds, "App is locked. Try again in");
+    }
+
+    const isMatch = await verifyPinHash(pin, deviceEntry.pinHash);
+    if (!isMatch) {
+      const newAttempts = (deviceEntry.lockFailedAttempts || 0) + 1;
+      const cooldown = getLockoutCooldownSeconds(newAttempts);
+      const lockoutUntil =
+        cooldown > 0 ? new Date(Date.now() + cooldown * 1000) : null;
+
+      const plainList = toPlainDeviceList(user.deviceAppLocks);
+      const targetIdx = plainList.findIndex(
+        (d) => d?.deviceId === cleanDeviceId,
+      );
+      if (targetIdx >= 0) {
+        plainList[targetIdx] = {
+          ...plainList[targetIdx],
+          lockFailedAttempts: newAttempts,
+          lockoutUntil,
+          updatedAt: new Date(),
+        };
+      }
+
+      await userRepository.findByIdAndUpdate(userId, {
+        deviceAppLocks: plainList,
+      });
+
+      console.warn(
+        `[lock:verify] Failed device PIN attempt for user ${userId} from IP ${ip} (attempt ${newAttempts})`,
+      );
+
+      if (cooldown > 0) {
+        throw buildLockoutError(
+          cooldown,
+          "Too many failed attempts. Locked for",
+        );
+      }
+
+      const remainingAttempts = Math.max(0, 5 - newAttempts);
+      throw new ApiError(StatusCodes.UNAUTHORIZED, "Incorrect PIN.", {
+        remainingAttempts,
+      });
+    }
+
+    const plainList = toPlainDeviceList(user.deviceAppLocks);
+    const targetIdx = plainList.findIndex((d) => d?.deviceId === cleanDeviceId);
+    if (targetIdx >= 0) {
+      plainList[targetIdx] = {
+        ...plainList[targetIdx],
+        lockFailedAttempts: 0,
+        lockoutUntil: null,
+        updatedAt: new Date(),
+      };
+    }
+    await userRepository.findByIdAndUpdate(userId, {
+      deviceAppLocks: plainList,
+    });
+
+    const unlockToken = generateUnlockToken({
+      userId,
+      sessionId,
+      deviceId: cleanDeviceId,
+      scope: targetScope,
+      lockEpoch: deviceEntry.lockEpoch || 0,
+    });
+
+    return {
+      unlockToken,
+      scope: targetScope,
+      deviceId: cleanDeviceId,
+      expiresIn: UNLOCK_TOKEN_EXPIRY_SECONDS,
+    };
+  }
+
   if (user.lockoutUntil && user.lockoutUntil > new Date()) {
     const remainingSeconds = Math.max(
       1,
       Math.ceil((user.lockoutUntil.getTime() - Date.now()) / 1000),
     );
-    const err = new ApiError(
-      StatusCodes.TOO_MANY_REQUESTS,
-      `App is locked. Try again in ${remainingSeconds} seconds.`,
-    );
-    err.code = "LOCKED_OUT";
-    err.lockoutUntil = user.lockoutUntil;
-    err.remainingSeconds = remainingSeconds;
-    throw err;
+    throw buildLockoutError(remainingSeconds, "App is locked. Try again in");
   }
 
-  // 2. Config check
   if (!user.appLockPinHash) {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
@@ -57,7 +179,6 @@ export const verifyLockPin = async ({
     );
   }
 
-  // 3. Verify PIN
   const isMatch = await verifyPinHash(pin, user.appLockPinHash);
 
   if (!isMatch) {
@@ -76,33 +197,19 @@ export const verifyLockPin = async ({
     );
 
     if (cooldown > 0) {
-      const err = new ApiError(
-        StatusCodes.TOO_MANY_REQUESTS,
-        `Too many failed attempts. Locked for ${cooldown} seconds.`,
-      );
-      err.code = "LOCKED_OUT";
-      err.lockoutUntil = lockoutUntil;
-      err.remainingSeconds = cooldown;
-      throw err;
-    } else {
-      const remainingAttempts = Math.max(0, 5 - newAttempts);
-      throw new ApiError(
-        StatusCodes.UNAUTHORIZED,
-        "Incorrect PIN.",
-        { remainingAttempts },
-      );
+      throw buildLockoutError(cooldown, "Too many failed attempts. Locked for");
     }
+    const remainingAttempts = Math.max(0, 5 - newAttempts);
+    throw new ApiError(StatusCodes.UNAUTHORIZED, "Incorrect PIN.", {
+      remainingAttempts,
+    });
   }
 
-  // 4. Success -> Reset failed attempts
   await userRepository.findByIdAndUpdate(userId, {
     lockFailedAttempts: 0,
     lockoutUntil: null,
   });
 
-  console.log(`[lock:verify] Successful PIN verification for user ${userId} from IP ${ip}`);
-
-  const targetScope = scope || (chatId ? String(chatId) : "app");
   const unlockToken = generateUnlockToken({
     userId,
     sessionId,
@@ -121,40 +228,104 @@ export const setupLockPin = async ({
   userId,
   pin,
   timeout = "immediately",
+  scope = "app",
   sessionId,
+  deviceId = null,
+  platform = "unknown",
   ip = "unknown",
 }) => {
-  const user = await userRepository.findById(userId).select("+lockEpoch");
+  if (typeof pin !== "string") {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "PIN must be a string.");
+  }
+
+  const user = await userRepository
+    .findById(userId)
+    .select("+lockEpoch +deviceAppLocks");
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
   }
 
   const pinHash = await hashPin(pin);
+  const cleanDeviceId =
+    typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : null;
+
+  if (cleanDeviceId && scope !== "chat") {
+    const list = toPlainDeviceList(user.deviceAppLocks);
+    const idx = list.findIndex((d) => d?.deviceId === cleanDeviceId);
+    const prevEpoch = idx >= 0 ? list[idx].lockEpoch || 0 : 0;
+    const nextEpoch = prevEpoch + 1;
+
+    const nextEntry = {
+      deviceId: cleanDeviceId,
+      platform: String(platform || "unknown"),
+      enabled: true,
+      timeout,
+      pinHash,
+      lockFailedAttempts: 0,
+      lockoutUntil: null,
+      lockEpoch: nextEpoch,
+      updatedAt: new Date(),
+    };
+
+    if (idx >= 0) {
+      list[idx] = nextEntry;
+    } else {
+      list.push(nextEntry);
+    }
+
+    await userRepository.findByIdAndUpdate(userId, {
+      deviceAppLocks: list,
+    });
+
+    console.log(
+      `[lock:setup] Device-scoped App Lock configured for user ${userId} (${platform}) from IP ${ip}`,
+    );
+
+    const unlockToken = generateUnlockToken({
+      userId,
+      sessionId,
+      deviceId: cleanDeviceId,
+      scope: "app",
+      lockEpoch: nextEpoch,
+    });
+
+    return {
+      unlockToken,
+      scope: "app",
+      deviceId: cleanDeviceId,
+      expiresIn: UNLOCK_TOKEN_EXPIRY_SECONDS,
+      appLockEnabled: true,
+      appLockTimeout: timeout,
+    };
+  }
+
   const nextEpoch = (user.lockEpoch || 0) + 1;
 
   await userRepository.findByIdAndUpdate(userId, {
     appLockPinHash: pinHash,
-    appLockEnabled: true,
+    appLockEnabled: false,
     appLockTimeout: timeout,
     lockFailedAttempts: 0,
     lockoutUntil: null,
     lockEpoch: nextEpoch,
   });
 
-  console.log(`[lock:setup] App Lock configured for user ${userId} from IP ${ip}`);
+  console.log(
+    `[lock:setup] Chat lock PIN configured for user ${userId} from IP ${ip}`,
+  );
 
   await refreshPrivacy(userId);
 
   const unlockToken = generateUnlockToken({
     userId,
     sessionId,
-    scope: "app",
+    scope: scope || "app",
     lockEpoch: nextEpoch,
   });
 
   return {
     unlockToken,
-    scope: "app",
+    scope: scope || "app",
     expiresIn: UNLOCK_TOKEN_EXPIRY_SECONDS,
     appLockEnabled: true,
     appLockTimeout: timeout,
@@ -166,32 +337,50 @@ export const disableLockPin = async ({
   pin,
   password,
   unlockToken,
+  deviceId = null,
   ip = "unknown",
 }) => {
   const user = await userRepository
     .findById(userId)
-    .select("+password +appLockPinHash +lockEpoch");
+    .select("+password +appLockPinHash +lockEpoch +deviceAppLocks");
 
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
   }
 
+  const cleanDeviceId =
+    typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : null;
+  const deviceEntry = findDeviceEntry(user, cleanDeviceId);
+
   let authorized = false;
 
   if (unlockToken) {
     const decoded = verifyUnlockToken(unlockToken);
+    const epochValid = deviceEntry
+      ? decoded?.lockEpoch >= (deviceEntry.lockEpoch || 0)
+      : decoded?.lockEpoch >= (user.lockEpoch || 0);
+    const deviceMatches =
+      !decoded?.deviceId ||
+      !cleanDeviceId ||
+      decoded.deviceId === cleanDeviceId;
+
     if (
       decoded &&
       decoded.userId === String(userId) &&
       decoded.scope === "app" &&
-      decoded.lockEpoch >= (user.lockEpoch || 0)
+      deviceMatches &&
+      epochValid
     ) {
       authorized = true;
     }
   }
 
-  if (!authorized && pin && user.appLockPinHash) {
-    authorized = await verifyPinHash(pin, user.appLockPinHash);
+  if (!authorized && typeof pin === "string" && pin.length > 0) {
+    if (deviceEntry?.pinHash) {
+      authorized = await verifyPinHash(pin, deviceEntry.pinHash);
+    } else if (!cleanDeviceId && user.appLockPinHash) {
+      authorized = await verifyPinHash(pin, user.appLockPinHash);
+    }
   }
 
   if (!authorized && password && user.password) {
@@ -205,6 +394,35 @@ export const disableLockPin = async ({
     );
   }
 
+  if (cleanDeviceId) {
+    const list = toPlainDeviceList(user.deviceAppLocks);
+    const idx = list.findIndex((d) => d?.deviceId === cleanDeviceId);
+    if (idx >= 0) {
+      list[idx] = {
+        ...list[idx],
+        enabled: false,
+        pinHash: null,
+        lockFailedAttempts: 0,
+        lockoutUntil: null,
+        lockEpoch: (list[idx].lockEpoch || 0) + 1,
+        updatedAt: new Date(),
+      };
+      await userRepository.findByIdAndUpdate(userId, {
+        deviceAppLocks: list,
+      });
+    }
+
+    console.log(
+      `[lock:disable] Device-scoped App Lock disabled for user ${userId} from IP ${ip}`,
+    );
+
+    return {
+      message: "App Lock disabled successfully.",
+      deviceId: cleanDeviceId,
+      appLockEnabled: false,
+    };
+  }
+
   const nextEpoch = (user.lockEpoch || 0) + 1;
 
   await userRepository.findByIdAndUpdate(userId, {
@@ -215,7 +433,9 @@ export const disableLockPin = async ({
     lockEpoch: nextEpoch,
   });
 
-  console.log(`[lock:disable] App Lock disabled for user ${userId} from IP ${ip}`);
+  console.log(
+    `[lock:disable] App Lock disabled for user ${userId} from IP ${ip}`,
+  );
 
   await refreshPrivacy(userId);
 

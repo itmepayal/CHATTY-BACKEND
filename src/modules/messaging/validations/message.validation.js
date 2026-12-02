@@ -13,12 +13,25 @@ export const scheduleIdParamSchema = z.object({
   scheduleId: objectIdSchema,
 });
 
-export const keyEnvelopeSchema = z.object({
-  deviceId: z.string(),
-  userId: z.string(),
-  wrappedKey: z.string().max(2048),
-  iv: z.string(),
-});
+export const keyEnvelopeSchema = z
+  .object({
+    deviceId: z.string(),
+    userId: z.string(),
+    wrappedKey: z.string().max(2048).optional(),
+    encryptedKey: z.string().max(2048).optional(),
+    iv: z.string(),
+    keyVersion: z.coerce.number().int().min(1).optional(),
+  })
+  .refine((val) => Boolean(val.wrappedKey || val.encryptedKey), {
+    message: "wrappedKey or encryptedKey is required.",
+  })
+  .transform((val) => ({
+    deviceId: val.deviceId,
+    userId: val.userId,
+    wrappedKey: val.wrappedKey || val.encryptedKey,
+    iv: val.iv,
+    ...(val.keyVersion !== undefined ? { keyVersion: val.keyVersion } : {}),
+  }));
 
 export const keyEnvelopesFieldSchema = z
   .union([z.array(keyEnvelopeSchema), z.string()])

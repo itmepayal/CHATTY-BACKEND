@@ -38,8 +38,9 @@ export const cleanPrivacy = (p = {}) => {
     readReceipts: p.readReceipts !== false,
     typingIndicator: p.typingIndicator !== false,
     silenceUnknownCallers: Boolean(p.silenceUnknownCallers),
-    appLockEnabled: Boolean(p.appLockEnabled),
-    appLockTimeout: p.appLockTimeout || "immediately",
+    // App Lock is strictly device-local and must never sync over Socket.IO across devices.
+    appLockEnabled: false,
+    appLockTimeout: "immediately",
     lastSeenVisibility: p.lastSeenVisibility ?? "everyone",
     profilePhotoVisibility: p.profilePhotoVisibility ?? "everyone",
     aboutVisibility: p.aboutVisibility ?? "everyone",
