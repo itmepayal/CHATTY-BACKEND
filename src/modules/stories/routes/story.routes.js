@@ -1,8 +1,9 @@
 import express from "express";
 import authMiddleware from "../../../middlewares/auth.middleware.js";
 import upload, {
-  enforceTypeSizeLimit,
+  enforceStoryUploadLimit,
   autoCleanupMulterOnFailure,
+  handleMulterError,
 } from "../../../middlewares/multer.middleware.js";
 import * as storyController from "../controllers/story.controller.js";
 import { requireStoriesEnabled } from "../../../middlewares/feature-flags.middleware.js";
@@ -20,8 +21,9 @@ router.get("/user/:userId", storyController.getUserStories);
 router.post(
   "/",
   upload.single("media"),
+  handleMulterError,
   autoCleanupMulterOnFailure,
-  enforceTypeSizeLimit,
+  enforceStoryUploadLimit,
   storyController.createStory,
 );
 

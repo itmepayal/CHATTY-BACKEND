@@ -24,6 +24,10 @@ import {
   startCallLifecycleSweeper,
   stopCallLifecycleSweeper,
 } from "../modules/calling/services/call-lifecycle.service.js";
+import {
+  startStoryCleanupJob,
+  stopStoryCleanupJob,
+} from "../modules/stories/jobs/story-cleanup.job.js";
 
 process.on("unhandledRejection", (reason) => {
   console.error("[Process] Unhandled Promise Rejection:", reason);
@@ -74,6 +78,7 @@ export const startServer = async () => {
     startScheduler();
     startDisappearingSweeper();
     startLocationExpiryJob(io);
+    startStoryCleanupJob();
     startHealthSampler();
     reconcileStaleCallsOnStartup()
       .catch((err) =>
@@ -84,6 +89,7 @@ export const startServer = async () => {
       });
 
     const stopWorkersOnShutdown = () => {
+      stopStoryCleanupJob();
       stopCallLifecycleSweeper();
       stopTaskReminderScheduler();
       stopReminderScheduler();

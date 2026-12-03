@@ -6,6 +6,7 @@ import path from "path";
 import crypto from "crypto";
 import mongoose from "mongoose";
 import { v2 as cloudinary } from "cloudinary";
+import { parseMp4DurationSeconds } from "../src/modules/stories/utils/story-media.util.js";
 
 let mongodProcess = null;
 let mongoDbPath = null;
@@ -25,18 +26,43 @@ export function setupCloudinaryMocks() {
 
   cloudinary.uploader.upload = async (filePath, options = {}) => {
     const ext = path.extname(filePath).toLowerCase();
-    let resource_type = "image";
-    if (ext === ".mp4" || ext === ".webm") resource_type = "video";
-    else if (ext === ".mp3" || ext === ".wav" || ext === ".m4a") resource_type = "video";
-    else if (ext === ".pdf" || ext === ".zip" || ext === ".txt") resource_type = "raw";
+    let resource_type =
+      options?.resource_type && options.resource_type !== "auto"
+        ? options.resource_type
+        : "image";
+    if (ext === ".mp4" || ext === ".webm" || ext === ".mov" || ext === ".m4v" || ext === ".mkv") {
+      resource_type = "video";
+    } else if (ext === ".mp3" || ext === ".wav" || ext === ".m4a") {
+      resource_type = "video";
+    } else if (ext === ".pdf" || ext === ".zip" || ext === ".txt") {
+      resource_type = "raw";
+    }
 
-    const public_id = `test_${crypto.randomUUID()}`;
+    const public_id = options?.folder
+      ? `${options.folder}/test_${crypto.randomUUID()}`
+      : `test_${crypto.randomUUID()}`;
     const secure_url = `https://res.cloudinary.com/test/${resource_type}/upload/${public_id}${ext}`;
+    const eager =
+      resource_type === "video" && Array.isArray(options?.eager)
+        ? [
+            {
+              secure_url: `https://res.cloudinary.com/test/video/upload/so_0/${public_id}.jpg`,
+            },
+          ]
+        : undefined;
+    const parsedVideoDuration =
+      resource_type === "video" ? await parseMp4DurationSeconds(filePath) : undefined;
     const asset = {
       public_id,
       secure_url,
       resource_type,
-      duration: resource_type === "video" ? 15 : undefined,
+      duration:
+        typeof options?.mockDuration === "number"
+          ? options.mockDuration
+          : resource_type === "video"
+            ? parsedVideoDuration ?? 15
+            : undefined,
+      ...(eager ? { eager } : {}),
     };
     uploadedAssets.push(asset);
     return asset;

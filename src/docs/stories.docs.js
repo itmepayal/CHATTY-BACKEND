@@ -40,6 +40,12 @@
  *     tags: [Stories]
  *     operationId: createStory
  *     summary: Create a new 24h story (text, image, or video)
+ *     description: >
+ *       Supports `text`, `image` (JPG, PNG, WebP, GIF up to 10MB default), and `video`
+ *       (MP4, MOV, M4V, WebM, MKV up to 50MB and 60s duration defaults; configurable via
+ *       `STORY_MAX_IMAGE_BYTES`, `STORY_MAX_VIDEO_BYTES`, and `STORY_MAX_VIDEO_DURATION_SECONDS`).
+ *       Uploaded media uses multipart field `media` and persists `mediaUrl`, `thumbnailUrl`,
+ *       `mediaPublicId`, `mimeType`, `fileSize`, and `duration`.
  *     requestBody:
  *       required: true
  *       content:
@@ -47,22 +53,60 @@
  *           schema:
  *             type: object
  *             properties:
- *               media: { type: string, format: binary }
- *               mediaType: { type: string, enum: [image, video, text] }
- *               textContent: { type: string }
- *               caption: { type: string }
- *               textAlignment: { type: string }
- *               textSize: { type: string }
- *               overlays: { type: string }
- *               background: { type: string }
- *               privacy: { type: string, enum: [public, contacts, close_friends, custom, exclude] }
- *               allowedViewers: { type: string }
- *               excludedViewers: { type: string }
- *               duration: { type: number }
+ *               media:
+ *                 type: string
+ *                 format: binary
+ *                 description: Binary image or video file (multipart field `media`)
+ *               mediaType: { type: string, enum: [text, image, video] }
+ *               textContent: { type: string, maxLength: 500 }
+ *               caption: { type: string, maxLength: 300 }
+ *               textAlignment: { type: string, enum: [left, center, right] }
+ *               textSize: { type: string, enum: [sm, md, lg, xl] }
+ *               overlays: { type: string, description: "JSON array of text or emoji overlays" }
+ *               background: { type: string, description: "JSON object containing type, value, textColor, and font" }
+ *               privacy: { type: string, enum: [everyone, contacts, custom, excluded] }
+ *               allowedViewers: { type: string, description: "JSON array of user IDs" }
+ *               excludedViewers: { type: string, description: "JSON array of user IDs" }
+ *               duration: { type: number, minimum: 1, maximum: 60, description: "Duration in seconds (validated server-side)" }
+ *           examples:
+ *             videoStory:
+ *               summary: Video story upload (MP4/MOV)
+ *               value:
+ *                 mediaType: video
+ *                 caption: Weekend sunset clip
+ *                 privacy: contacts
+ *                 duration: 18
+ *             textStory:
+ *               summary: Text story
+ *               value:
+ *                 mediaType: text
+ *                 textContent: Hello everyone!
+ *                 privacy: everyone
  *     responses:
- *       201: { description: Story created successfully }
+ *       201:
+ *         description: Story created successfully
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               statusCode: 201
+ *               message: Story created successfully.
+ *               data:
+ *                 _id: "665f1c2e9b1e8a0012a4b123"
+ *                 mediaType: "video"
+ *                 mediaUrl: "https://res.cloudinary.com/demo/video/upload/v1/chatty/stories/videos/sample.mp4"
+ *                 thumbnailUrl: "https://res.cloudinary.com/demo/video/upload/w_720,c_limit,so_0/chatty/stories/videos/sample.jpg"
+ *                 mediaPublicId: "chatty/stories/videos/sample"
+ *                 mimeType: "video/mp4"
+ *                 fileSize: 4194304
+ *                 duration: 18
+ *                 caption: "Weekend sunset clip"
+ *                 privacy: "contacts"
+ *                 expiresAt: "2026-12-04T05:30:00.000Z"
  *       400: { $ref: '#/components/responses/BadRequest' }
  *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *       413: { description: Media file exceeds configured image/video size limit }
  *
  * /stories/{storyId}/view:
  *   post:

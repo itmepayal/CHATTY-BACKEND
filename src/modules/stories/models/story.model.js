@@ -53,6 +53,15 @@ const StorySchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    mimeType: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    fileSize: {
+      type: Number,
+      default: 0,
+    },
     duration: {
       type: Number,
       default: 5,
@@ -145,7 +154,9 @@ const StorySchema = new mongoose.Schema(
   },
 );
 
-StorySchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+// Keep a 1h buffer before MongoDB TTL purge so story-cleanup job destroys Cloudinary media first;
+// all queries strictly enforce expiresAt > now so expired stories vanish immediately after 24h.
+StorySchema.index({ expiresAt: 1 }, { expireAfterSeconds: 3600 });
 
 StorySchema.index({ userId: 1, expiresAt: 1, createdAt: -1 });
 StorySchema.index({ "views.userId": 1 });

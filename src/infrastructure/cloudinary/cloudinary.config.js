@@ -12,15 +12,18 @@ cloudinary.config({
   api_secret: cloudinaryApiSecret,
 });
 
-const uploadFileToCloudinary = async (localFilePath) => {
+const uploadFileToCloudinary = async (localFilePath, options = {}) => {
   if (!localFilePath) return null;
+  const { throwOnError = false, ...uploadOptions } = options || {};
   try {
     const response = await cloudinary.uploader.upload(localFilePath, {
       resource_type: "auto",
+      ...uploadOptions,
     });
     return response;
   } catch (error) {
     console.error("Error uploading file to Cloudinary:", error);
+    if (throwOnError) throw error;
     return null;
   } finally {
     await fs.unlink(localFilePath).catch(() => {});

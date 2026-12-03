@@ -9,6 +9,17 @@ import Contact from "../../contacts/models/contact.model.js";
 import { canUserViewStory } from "./story-privacy.service.js";
 import messageSendService from "../../messaging/services/sending/message-send.service.js";
 import { uploadFileToCloudinary, deleteFileToCloudinary } from "../../../config/cloudinary.config.js";
+import {
+  STORY_ALLOWED_PRIVACY,
+  STORY_MAX_CAPTION_LENGTH,
+  STORY_MAX_TEXT_LENGTH,
+  getStoryDefaultTtlMs,
+} from "../constants/story.constants.js";
+import {
+  deriveVideoThumbnailUrl,
+  inspectAndValidateStoryMedia,
+  resolveValidatedStoryDuration,
+} from "../utils/story-media.util.js";
 import { io } from "../../../infrastructure/socket/socket.js";
 import { emitAdminEvent } from "../../admin/socket/admin.socket.js";
 import ApiError from "../../../shared/errors/api-error.js";
@@ -95,39 +106,55 @@ export const createStory = async ({
     throw new ApiError(StatusCodes.BAD_REQUEST, "User ID is required.");
   }
 
-  let finalMediaType = mediaType;
-  let mediaUrl = "";
-  let mediaPublicId = "";
-  let finalDuration = Number(duration) || 5;
-
-  if (file) {
-    const isVideo =
-      file.mimetype?.startsWith("video/") ||
-      /\.(mp4|webm|mov|mkv)$/i.test(file.originalname || "");
-    finalMediaType = isVideo ? "video" : "image";
-    finalDuration = isVideo ? (Number(duration) || 15) : 5;
-
-    try {
-      const uploadRes = await uploadFileToCloudinary(file.path);
-      if (uploadRes && uploadRes.secure_url) {
-        mediaUrl = uploadRes.secure_url;
-        mediaPublicId = uploadRes.public_id || "";
-      } else {
-        // Fallback for local/test mode
-        mediaUrl = `/upload/${path.basename(file.path)}`;
-        mediaPublicId = `local_${Date.now()}`;
-      }
-    } catch (_err) {
-      mediaUrl = `/upload/${path.basename(file.path)}`;
-      mediaPublicId = `local_${Date.now()}`;
-    }
-  } else if (finalMediaType === "text") {
-    if (!textContent || !textContent.trim()) {
-      throw new ApiError(StatusCodes.BAD_REQUEST, "Text story content cannot be empty.");
-    }
-  } else {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Media file is required for image or video stories.");
+  if (!STORY_ALLOWED_PRIVACY.includes(privacy)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid story privacy setting.");
   }
+
+  const trimmedCaption = String(caption || "").trim();
+  if (trimmedCaption.length > STORY_MAX_CAPTION_LENGTH) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `Caption cannot exceed ${STORY_MAX_CAPTION_LENGTH} characters.`,
+    );
+  }
+
+  const trimmedText = String(textContent || "").trim();
+  if (trimmedText.length > STORY_MAX_TEXT_LENGTH) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `Text content cannot exceed ${STORY_MAX_TEXT_LENGTH} characters.`,
+    );
+  }
+
+  let parsedAllowed = [];
+  if (allowedViewers) {
+    try {
+      parsedAllowed = typeof allowedViewers === "string" ? JSON.parse(allowedViewers) : allowedViewers;
+    } catch (_e) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid allowedViewers format.");
+    }
+  }
+  if (!Array.isArray(parsedAllowed)) parsedAllowed = [];
+
+  let parsedExcluded = [];
+  if (excludedViewers) {
+    try {
+      parsedExcluded = typeof excludedViewers === "string" ? JSON.parse(excludedViewers) : excludedViewers;
+    } catch (_e) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid excludedViewers format.");
+    }
+  }
+  if (!Array.isArray(parsedExcluded)) parsedExcluded = [];
+
+  let parsedOverlays = [];
+  if (overlays) {
+    try {
+      parsedOverlays = typeof overlays === "string" ? JSON.parse(overlays) : overlays;
+    } catch (_e) {
+      parsedOverlays = [];
+    }
+  }
+  if (!Array.isArray(parsedOverlays)) parsedOverlays = [];
 
   let parsedBackground = {
     type: "gradient",
@@ -150,52 +177,142 @@ export const createStory = async ({
     }
   }
 
-  let parsedAllowed = [];
-  if (allowedViewers) {
+  let finalMediaType = mediaType;
+  let mediaUrl = "";
+  let thumbnailUrl = "";
+  let mediaPublicId = "";
+  let mimeType = "";
+  let fileSize = 0;
+  let finalDuration = Number(duration) || 5;
+
+  if (file) {
+    let inspected;
     try {
-      parsedAllowed = typeof allowedViewers === "string" ? JSON.parse(allowedViewers) : allowedViewers;
-    } catch (_e) {
-      parsedAllowed = [];
+      inspected = await inspectAndValidateStoryMedia(file, mediaType, duration);
+    } catch (err) {
+      await fs.unlink(file.path).catch(() => {});
+      throw err;
     }
+
+    finalMediaType = inspected.mediaType;
+    mimeType = inspected.mimeType;
+    fileSize = inspected.fileSize;
+    finalDuration = inspected.duration;
+
+    const uploadOptions =
+      finalMediaType === "video"
+        ? {
+            resource_type: "video",
+            folder: "chatty/stories/videos",
+            eager: [
+              {
+                format: "jpg",
+                transformation: [{ width: 720, crop: "limit" }, { start_offset: "0" }],
+              },
+            ],
+            eager_async: false,
+            throwOnError: true,
+          }
+        : {
+            resource_type: "image",
+            folder: "chatty/stories/images",
+            throwOnError: true,
+          };
+
+    let uploadRes = null;
+    try {
+      uploadRes = await uploadFileToCloudinary(file.path, uploadOptions);
+    } catch (uploadErr) {
+      throw new ApiError(
+        StatusCodes.BAD_GATEWAY,
+        uploadErr?.message || "Failed to upload story media.",
+      );
+    }
+
+    if (!uploadRes?.secure_url) {
+      throw new ApiError(
+        StatusCodes.BAD_GATEWAY,
+        "Media storage did not return a valid URL.",
+      );
+    }
+
+    mediaUrl = uploadRes.secure_url;
+    mediaPublicId = uploadRes.public_id || "";
+
+    try {
+      finalDuration = resolveValidatedStoryDuration({
+        mediaType: finalMediaType,
+        inspectedDuration: inspected.inspectedDuration,
+        uploadDuration: uploadRes.duration,
+        clientDuration: duration,
+      });
+    } catch (durErr) {
+      if (mediaPublicId) {
+        await deleteFileToCloudinary(
+          mediaPublicId,
+          finalMediaType === "video" ? "video" : "image",
+        ).catch(() => {});
+      }
+      throw durErr;
+    }
+
+    if (finalMediaType === "video") {
+      thumbnailUrl = deriveVideoThumbnailUrl({
+        uploadResult: uploadRes,
+        mediaUrl,
+        publicId: mediaPublicId,
+      });
+    }
+  } else if (finalMediaType === "text") {
+    if (!trimmedText) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Text story content cannot be empty.");
+    }
+    finalDuration = resolveValidatedStoryDuration({
+      mediaType: "text",
+      clientDuration: duration,
+    });
+  } else {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Media file is required for image or video stories.",
+    );
   }
 
-  let parsedExcluded = [];
-  if (excludedViewers) {
-    try {
-      parsedExcluded = typeof excludedViewers === "string" ? JSON.parse(excludedViewers) : excludedViewers;
-    } catch (_e) {
-      parsedExcluded = [];
+  const expiresAt = new Date(Date.now() + getStoryDefaultTtlMs());
+
+  let story;
+  try {
+    story = await Story.create({
+      userId,
+      mediaType: finalMediaType,
+      mediaUrl,
+      thumbnailUrl,
+      mediaPublicId,
+      mimeType,
+      fileSize,
+      duration: finalDuration,
+      textContent: trimmedText,
+      caption: trimmedCaption,
+      textAlignment: ["left", "center", "right"].includes(textAlignment)
+        ? textAlignment
+        : "center",
+      textSize: ["sm", "md", "lg", "xl"].includes(textSize) ? textSize : "lg",
+      overlays: parsedOverlays,
+      background: parsedBackground,
+      privacy,
+      allowedViewers: parsedAllowed,
+      excludedViewers: parsedExcluded,
+      expiresAt,
+    });
+  } catch (dbErr) {
+    if (mediaPublicId && !mediaPublicId.startsWith("local_")) {
+      await deleteFileToCloudinary(
+        mediaPublicId,
+        finalMediaType === "video" ? "video" : "image",
+      ).catch(() => {});
     }
+    throw dbErr;
   }
-
-  let parsedOverlays = [];
-  if (overlays) {
-    try {
-      parsedOverlays = typeof overlays === "string" ? JSON.parse(overlays) : overlays;
-    } catch (_e) {
-      parsedOverlays = [];
-    }
-  }
-
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-
-  const story = await Story.create({
-    userId,
-    mediaType: finalMediaType,
-    mediaUrl,
-    mediaPublicId,
-    duration: finalDuration,
-    textContent: textContent?.trim() || "",
-    caption: caption?.trim() || "",
-    textAlignment: ["left", "center", "right"].includes(textAlignment) ? textAlignment : "center",
-    textSize: ["sm", "md", "lg", "xl"].includes(textSize) ? textSize : "lg",
-    overlays: Array.isArray(parsedOverlays) ? parsedOverlays : [],
-    background: parsedBackground,
-    privacy,
-    allowedViewers: parsedAllowed,
-    excludedViewers: parsedExcluded,
-    expiresAt,
-  });
 
   // Track gamification activity asynchronously
   trackActivity(userId, "stories_published", 1);
@@ -681,7 +798,10 @@ export const replyToStory = async (storyId, senderId, text) => {
     storyId: story._id,
     storyOwnerId: ownerId,
     storyMediaType: story.mediaType,
-    storyPreviewUrl: story.mediaUrl || story.thumbnailUrl || "",
+    storyPreviewUrl:
+      story.mediaType === "video"
+        ? story.thumbnailUrl || story.mediaUrl || ""
+        : story.mediaUrl || story.thumbnailUrl || "",
     storyCaption: story.caption || "",
     storyTextContent: story.textContent || "",
   };
@@ -747,6 +867,44 @@ export const deleteStory = async (storyId, userId) => {
   }
 
   return { success: true, message: "Story deleted successfully." };
+};
+
+/**
+ * Clean up expired stories and destroy their Cloudinary image/video assets.
+ */
+export const cleanupExpiredStories = async ({ batchSize = 100 } = {}) => {
+  const now = new Date();
+  const expiredStories = await Story.find({ expiresAt: { $lte: now } })
+    .select("_id mediaType mediaPublicId")
+    .limit(batchSize)
+    .lean();
+
+  if (!expiredStories.length) {
+    return { deletedCount: 0, assetsDeleted: 0 };
+  }
+
+  let assetsDeleted = 0;
+  for (const st of expiredStories) {
+    if (st.mediaPublicId && !st.mediaPublicId.startsWith("local_")) {
+      const resourceType = st.mediaType === "video" ? "video" : "image";
+      try {
+        await deleteFileToCloudinary(st.mediaPublicId, resourceType);
+        assetsDeleted += 1;
+      } catch (err) {
+        console.error(
+          "[story-cleanup] Cloudinary destroy failed:",
+          err?.message || err,
+        );
+      }
+    }
+  }
+
+  const ids = expiredStories.map((s) => s._id);
+  const delRes = await Story.deleteMany({ _id: { $in: ids } });
+  return {
+    deletedCount: delRes?.deletedCount || ids.length,
+    assetsDeleted,
+  };
 };
 
 /**
@@ -850,6 +1008,7 @@ const storyService = {
   replyToStory,
   deleteStory,
   getStoryViewers,
+  cleanupExpiredStories,
 };
 
 export default storyService;
