@@ -12,6 +12,7 @@ import { encryptSecret } from "../src/modules/auth/helpers/totp.js";
 import User from "../src/modules/users/models/users.model.js";
 import Badge from "../src/modules/badges/models/badge.model.js";
 import UserBadge from "../src/modules/badges/models/user-badge.model.js";
+import Contact from "../src/modules/contacts/models/contact.model.js";
 import BadgeAuditLog from "../src/modules/badges/models/badge-audit-log.model.js";
 import AdminAuditLog from "../src/modules/admin/audit/models/admin-audit-log.model.js";
 import Wallet from "../src/modules/gifts/models/wallet.model.js";
@@ -159,6 +160,42 @@ test("Enterprise Super Admin Badge & Achievement Governance Suite", async (t) =>
 
     assert.equal(ovRes.body.success, true);
     assert.ok(ovRes.body.data.stats.totalBadges >= 18);
+  });
+
+  await t.test("Badge visibility contacts setting only exposes awards to saved contacts", async () => {
+    const badge = await Badge.findOne({ slug: "first_message" });
+    assert.ok(badge);
+    await UserBadge.create({
+      userId: bob.user._id,
+      badgeId: badge._id,
+      badgeSlug: badge.slug,
+      isFeatured: true,
+    });
+    await User.findByIdAndUpdate(bob.user._id, {
+      $set: { badgeVisibility: "contacts", featuredBadge: badge._id },
+    });
+    await Contact.updateOne(
+      { ownerId: bob.user._id, contactId: alice.user._id },
+      { $setOnInsert: { ownerId: bob.user._id, contactId: alice.user._id } },
+      { upsert: true },
+    );
+
+    const contactResponse = await request(app)
+      .get(`/api/v1/badges/user/${bob.user._id}`)
+      .set("Authorization", `Bearer ${alice.accessToken}`)
+      .expect(200);
+    assert.equal(contactResponse.body.data.badges.length, 1);
+    assert.equal(String(contactResponse.body.data.featuredBadge._id), String(badge._id));
+
+    // Test fixtures connect every pair by default; remove the owner's contact
+    // entry so Charlie is a genuine stranger for this privacy assertion.
+    await Contact.deleteOne({ ownerId: bob.user._id, contactId: charlie.user._id });
+    const strangerResponse = await request(app)
+      .get(`/api/v1/badges/user/${bob.user._id}`)
+      .set("Authorization", `Bearer ${charlie.accessToken}`)
+      .expect(200);
+    assert.deepEqual(strangerResponse.body.data.badges, []);
+    assert.equal(strangerResponse.body.data.featuredBadge, null);
   });
 
   await t.test("2. Validation, duplicate slug rejection, artwork upload & SVG XSS sanitization", async () => {

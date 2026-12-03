@@ -5,6 +5,7 @@ import AchievementProgress from "../models/achievement-progress.model.js";
 import BadgeAuditLog from "../models/badge-audit-log.model.js";
 import BadgeAutomationConfig from "../models/badge-automation-config.model.js";
 import User from "../../users/models/users.model.js";
+import Contact from "../../contacts/models/contact.model.js";
 import { DEFAULT_BADGES } from "../data/default-badges.data.js";
 import { normalizeCriteriaType } from "../data/achievement-rules.data.js";
 import { io } from "../../../infrastructure/socket/socket.js";
@@ -500,6 +501,18 @@ export const getUserEarnedBadges = async (userId, viewerId = null) => {
     if (!user) return [];
     if (user.badgeVisibility === "private") return [];
     if (user.blockedUsers?.map(String).includes(String(viewerId))) return [];
+    if (
+      viewerId &&
+      (await User.exists({ _id: viewerId, blockedUsers: userId }))
+    ) {
+      return [];
+    }
+    if (
+      user.badgeVisibility === "contacts" &&
+      !(await Contact.exists({ ownerId: userId, contactId: viewerId }))
+    ) {
+      return [];
+    }
   }
 
   const userBadges = await UserBadge.find({ userId, isRevoked: false })

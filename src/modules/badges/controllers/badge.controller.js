@@ -113,7 +113,9 @@ export const getUserBadges = async (req, res) => {
       success: true,
       data: {
         badges,
-        featuredBadge: userDoc?.featuredBadge || null,
+        // getUserEarnedBadges has already applied the owner's badge privacy
+        // rules. Never expose a featured badge independently of that result.
+        featuredBadge: badges.length ? userDoc?.featuredBadge || null : null,
       },
     });
   } catch (error) {
