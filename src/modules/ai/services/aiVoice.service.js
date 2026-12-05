@@ -7,15 +7,14 @@ import { generateGeminiContent } from "../providers/gemini.provider.js";
 export const transcribeAudio = async ({
   audioBuffer,
   mimeType = "audio/webm",
-  audioUrl,
   userId,
 }) => {
-  return providerTranscribe({ audioBuffer, mimeType, audioUrl });
+  return providerTranscribe({ audioBuffer, mimeType, userId });
 };
 
 export const synthesizeSpeech = async ({
   text,
-  voice = "Asteria",
+  voice = "Kore",
   speed = 1.0,
 }) => {
   return providerSpeech({ text, voice, speed });

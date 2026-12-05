@@ -21,7 +21,7 @@ export const correctEnglish = async (rawText) => {
         corrected: result.corrected,
         changes: result.changes,
       };
-    } catch (_err) {}
+    } catch (error) { throw error; }
   }
 
   const localRes = runLocalCorrection(text);
@@ -46,7 +46,7 @@ export const rewriteText = async (rawText, rawTone = "professional") => {
         jsonMode: false,
       });
       return { original: text, tone, rewritten: output.trim() };
-    } catch (_err) {}
+    } catch (error) { throw error; }
   }
 
   const rewritten = runLocalRewrite(text, tone);
@@ -70,7 +70,7 @@ export const composeMessage = async ({
         input: prompt,
       });
       return { composed: output.trim(), tone, length };
-    } catch (_e) {}
+    } catch (error) { throw error; }
   }
 
   let composed = `Hi there,\n\nI wanted to follow up regarding: ${cleanIntent}.\nPlease let me know when you have a moment.\n\nBest regards.`;
@@ -96,7 +96,7 @@ export const generateEmail = async ({
         input: prompt,
       });
       return { email: output.trim(), subject };
-    } catch (_e) {}
+    } catch (error) { throw error; }
   }
 
   const email = `Subject: ${subject}\n\nDear ${recipient},\n\nI hope this email finds you well.\n\nRegarding the matter:\n- ${bulletPoints}\n\nPlease let me know if you have any questions.\n\nSincerely,\nChatty Messenger User`;

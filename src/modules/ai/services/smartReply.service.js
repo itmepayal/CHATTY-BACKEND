@@ -9,7 +9,7 @@ export const generateSmartReplies = async ({ messages = [], lastMessage = "" }) 
   ).trim();
 
   if (!context) {
-    return { suggestions: ["Sounds good!", "I'll check this now.", "Thanks for the update!"] };
+    throw Object.assign(new Error("A recent message is required to generate smart replies."), { statusCode: 400 });
   }
 
   if (geminiApiKey) {
@@ -20,22 +20,23 @@ export const generateSmartReplies = async ({ messages = [], lastMessage = "" }) 
         jsonMode: true,
       });
       const parsed = JSON.parse(output);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((reply) => typeof reply === "string")) {
         return { suggestions: parsed.slice(0, 3) };
       }
-    } catch (_e) {}
+      throw new Error("AI provider returned invalid smart replies.");
+    } catch (error) { throw error; }
   }
 
-  // Fast heuristic replies based on sentiment & questions
+  // Explicit local templates are available only when Gemini is not configured.
   const lower = context.toLowerCase();
   if (lower.includes("?")) {
-    return { suggestions: ["Yes, absolutely!", "Let me check and get back to you.", "No problem at all."] };
+    return { suggestions: ["Yes, absolutely!", "Let me check and get back to you.", "No problem at all."], mode: "local" };
   }
   if (lower.includes("thank")) {
-    return { suggestions: ["You're welcome!", "Anytime! 😊", "Glad I could help!"] };
+    return { suggestions: ["You're welcome!", "Anytime! 😊", "Glad I could help!"], mode: "local" };
   }
   if (lower.includes("meet") || lower.includes("time") || lower.includes("call")) {
-    return { suggestions: ["Works for me!", "Can we do 15 mins later?", "Confirmed, see you then."] };
+    return { suggestions: ["Works for me!", "Can we do 15 mins later?", "Confirmed, see you then."], mode: "local" };
   }
-  return { suggestions: ["Got it, thanks!", "Sounds great!", "Will look into this right away."] };
+  return { suggestions: ["Got it, thanks!", "Sounds great!", "Will look into this right away."], mode: "local" };
 };

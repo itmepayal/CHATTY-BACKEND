@@ -8,6 +8,29 @@ import * as aiVoiceService from "../src/modules/ai/services/aiVoice.service.js";
 import * as aiModerationService from "../src/modules/ai/services/aiModeration.service.js";
 import * as aiProductivityService from "../src/modules/ai/services/aiProductivity.service.js";
 import * as aiCallService from "../src/modules/ai/services/aiCall.service.js";
+import { __test__ as geminiTest } from "../src/modules/ai/providers/gemini.provider.js";
+
+const reminderFixture = {
+  reminders: [{ title: "Meeting", remindAt: "2026-12-05T17:00:00+05:30", originalPhrase: "tomorrow at 5 pm", dateAssumed: false, timeAssumed: false, recurrence: null, confidence: 0.9 }],
+  isEmpty: false,
+};
+
+test.before(() => {
+  geminiTest.setGenerateContent(({ config }) => {
+    const prompt = String(config?.systemInstruction || "");
+    if (prompt.includes("meeting minutes")) return { text: JSON.stringify({ executiveSummary: "The team agreed on design and next steps.", decisionsMade: ["Design approved"], nextSteps: ["Review next steps"] }) };
+    if (prompt.includes("call transcript")) return { text: JSON.stringify({ summary: "The participants discussed the project.", actionItems: ["Review the project"] }) };
+    if (prompt.includes("live-caption")) return { text: "We agreed to review the project next week." };
+    if (prompt.includes("Transcribe only the supplied audio")) return { text: "We agreed to review the project next week." };
+    if (prompt.includes("Summarize the supplied transcript")) return { text: JSON.stringify({ summary: "A project discussion.", keyTakeaways: ["The project was discussed."], actionItems: [] }) };
+    if (prompt.includes("Extract only explicitly stated actionable tasks")) return { text: JSON.stringify({ tasks: [{ title: "Prepare the quarterly presentation", assignee: null, dueAt: null, dueText: null, priority: "medium", dependsOn: null }], isEmpty: false }) };
+    if (prompt.includes("Extract only dates/times explicitly present")) return { text: JSON.stringify(reminderFixture) };
+    if (prompt.includes("Summarize only the supplied conversation")) return { text: JSON.stringify({ summary: "Alice asked about the fix; Bob confirmed it was pushed.", topics: ["The fix"], actionItems: [], sentiment: "neutral" }) };
+    return { text: "A grounded AI result." };
+  });
+});
+
+test.after(() => geminiTest.resetGenerateContent());
 
 test("AI Ecosystem - Module A: Grammar & Writing", async () => {
   const correct = await aiWritingService.correctEnglish("teh meeting is tommorow");
@@ -67,22 +90,23 @@ test("AI Ecosystem - Module B: Summarization", async () => {
 
 test("AI Ecosystem - Module C: AI Voice Studio", async () => {
   const trans = await aiVoiceService.transcribeAudio({
-    audioUrl: "https://example.com/audio.webm",
+    audioBuffer: Buffer.from("test audio"),
+    mimeType: "audio/webm",
   });
   assert.ok(trans.transcript);
-  assert.ok(trans.segments.length > 0);
+  assert.equal(trans.mode, "gemini");
 
-  const speech = await aiVoiceService.synthesizeSpeech({
-    text: "Hello from Chatty AI speech engine.",
-  });
-  assert.ok(speech.audioUrl);
+  await assert.rejects(
+    aiVoiceService.synthesizeSpeech({ text: "Hello from Chatty AI speech engine." }),
+    (error) => error.code === "TTS_NOT_CONFIGURED",
+  );
 });
 
 test("AI Ecosystem - Module D: AI Productivity & Tasks", async () => {
   const tasks = await aiProductivityService.extractTasks({
     text: "Please prepare the quarterly presentation and we need to deploy to staging.",
   });
-  assert.ok(tasks.count >= 1);
+  assert.ok(tasks.tasks.length >= 1);
   assert.ok(tasks.tasks.length >= 1);
 
   const reminder = await aiProductivityService.suggestReminders({
@@ -107,7 +131,7 @@ test("AI Ecosystem - Module E: Security Guard & Secret Scanner", async () => {
 
 test("AI Ecosystem - Module F: Calling AI & Minutes", async () => {
   const caption = await aiCallService.generateCallCaption({
-    audioChunk: "test",
+    transcript: "We confirmed the project update.",
     callId: "call-123",
   });
   assert.equal(caption.callId, "call-123");

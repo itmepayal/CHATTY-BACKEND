@@ -1,5 +1,6 @@
 import asyncHandler from "../../../middlewares/asyncHandler.middleware.js";
 import mongoose from "mongoose";
+import { readFile } from "node:fs/promises";
 import { StatusCodes } from "http-status-codes";
 import ApiResponse from "../../../shared/responses/api-response.js";
 import ApiError from "../../../shared/errors/api-error.js";
@@ -15,6 +16,7 @@ import * as aiProductivityService from "../services/aiProductivity.service.js";
 import * as aiCallService from "../services/aiCall.service.js";
 import * as aiUsageService from "../services/aiUsage.service.js";
 import * as dailyBriefService from "../services/dailyBrief.service.js";
+import * as aiGroupService from "../services/aiGroup.service.js";
 import * as reminderService from "../services/reminder.service.js";
 import { getVapidPublicKey } from "../../notifications/services/web-push.service.js";
 import { reserveAiUsage, recordUsage, releaseAiUsageReservation, estimateTokens, getTokenUsage } from "../services/ai-token-usage.service.js";
@@ -23,6 +25,7 @@ import { AiUsageLedger } from "../models/ai-usage-ledger.model.js";
 import { AITask } from "../models/ai-task.model.js";
 import { Reminder } from "../models/reminder.model.js";
 import { z } from "zod";
+import { cleanupMulterFiles } from "../../../middlewares/multer.middleware.js";
 
 import { AIPreferences } from "../models/ai-preferences.model.js";
 import { AIConversation } from "../models/ai-conversation.model.js";
@@ -111,7 +114,10 @@ const executeAiAction = async (
       return result;
     },
   );
-  const outputTokens = providerUsage?.outputTokens ?? estimateTokens(result || {});
+  const usageResult = result && typeof result === "object" && result.audioBase64
+    ? { text: result.text || "", voice: result.voice || "" }
+    : result;
+  const outputTokens = providerUsage?.outputTokens ?? estimateTokens(usageResult || {});
   const measuredInputTokens = providerUsage?.inputTokens ?? inputTokens;
   if (!deferUsage) {
     try { await recordUsage({ reservation, userId: uid, feature: category === "voice" ? "voice" : category === "analysis" ? "analysis" : "text", endpoint, model: providerUsage?.model || process.env.GEMINI_MODEL || "unknown", inputTokens: measuredInputTokens, outputTokens, estimated: !providerUsage, status: "success" }); }
@@ -194,6 +200,7 @@ export const chatbot = asyncHandler(async (req, res) => {
       aiAssistantService.chatWithAssistant({
         userId: uid,
         message: lastMsg,
+        messages,
       }),
   );
   return new ApiResponse(StatusCodes.OK, data, AI_SUCCESS_MESSAGES.CHATBOT).send(res);
@@ -318,7 +325,7 @@ export const summarizeMessage = asyncHandler(async (req, res) => {
       category: "analysis",
       usageType: "analysis",
     },
-    () => aiSummaryService.summarizeMessage(req.body.text),
+    (uid) => aiSummaryService.summarizeMessage(req.body.text, uid),
   );
   return new ApiResponse(StatusCodes.OK, data, "Message summarized").send(res);
 });
@@ -333,7 +340,7 @@ export const summarizeConversation = asyncHandler(async (req, res) => {
       category: "analysis",
       usageType: "analysis",
     },
-    () => aiSummaryService.summarizeConversation(req.body),
+    (uid) => aiSummaryService.summarizeConversation({ ...req.body, userId: uid }),
   );
   return new ApiResponse(StatusCodes.OK, data, "Conversation summarized").send(res);
 });
@@ -342,7 +349,7 @@ export const summarizeThreadDigest = asyncHandler(async (req, res) => {
   const data = await executeAiAction(
     req,
     { featureKey: "summarization", telemetryFeature: "conversation.thread_digest", provider: "gemini", category: "analysis", usageType: "analysis" },
-    () => aiSummaryService.summarizeThreadDigest(req.body?.text),
+    (uid) => aiSummaryService.summarizeThreadDigest(req.body?.text, uid),
   );
   return new ApiResponse(StatusCodes.OK, data, "Thread digest generated").send(res);
 });
@@ -353,20 +360,11 @@ export const sentiment = asyncHandler(async (req, res) => {
     {
       featureKey: "translation",
       telemetryFeature: "translation.sentiment",
-      provider: "internal",
+      provider: "gemini",
       category: "analysis",
       usageType: "analysis",
     },
-    () => {
-      const text = (req.body.text || "").toLowerCase();
-      const isPos = /\b(good|great|awesome|happy|thanks|love|excellent|perfect|super|nice)\b/.test(text);
-      const isNeg = /\b(bad|terrible|awful|sad|hate|angry|broken|issue|error|bug|fail)\b/.test(text);
-      return {
-        text: req.body.text,
-        sentiment: isPos ? "positive" : isNeg ? "negative" : "neutral",
-        score: isPos ? 0.88 : isNeg ? 0.22 : 0.5,
-      };
-    },
+    (uid) => aiSummaryService.analyzeSentiment(req.body.text, uid),
   );
   return new ApiResponse(StatusCodes.OK, result, "Sentiment analyzed").send(res);
 });
@@ -381,10 +379,11 @@ export const groupSummarize = asyncHandler(async (req, res) => {
       category: "analysis",
       usageType: "analysis",
     },
-    () =>
+    (uid) =>
       aiSummaryService.summarizeConversation({
         messages: req.body.messages,
         title: req.body.groupName || "Group Chat",
+        userId: uid,
       }),
   );
   return new ApiResponse(StatusCodes.OK, data, "Group summarized").send(res);
@@ -396,15 +395,11 @@ export const communityAssistant = asyncHandler(async (req, res) => {
     {
       featureKey: "group_ai",
       telemetryFeature: "group.community",
-      provider: "internal",
+      provider: "gemini",
       category: "text",
       usageType: "text",
     },
-    () => {
-      const query = req.body.query || req.body.message || "How does this community work?";
-      const reply = `Welcome to the community! Regarding "${query}": Please review the pinned community guidelines and check out the active channels. Feel free to ask moderators for help!`;
-      return { query, reply };
-    },
+    (uid) => aiGroupService.communityAssistant({ query: req.body.query || req.body.message, guidelines: req.body.guidelines, userId: uid }),
   );
   return new ApiResponse(StatusCodes.OK, data, "Community assistant responded").send(res);
 });
@@ -415,16 +410,11 @@ export const groupAnnouncement = asyncHandler(async (req, res) => {
     {
       featureKey: "group_ai",
       telemetryFeature: "group.announcement",
-      provider: "internal",
+      provider: "gemini",
       category: "text",
       usageType: "text",
     },
-    () => {
-      const topic = req.body.topic || "Important Update";
-      const points = req.body.points || [];
-      const announcement = `📢 ANNOUNCEMENT: ${topic.toUpperCase()}\n\n${points.length > 0 ? points.map((p) => `• ${p}`).join("\n") : "Please review the updated group guidelines."}\n\nThank you,\nCommunity Administration`;
-      return { announcement, topic };
-    },
+    (uid) => aiGroupService.groupAnnouncement({ topic: req.body.topic, points: req.body.points, userId: uid }),
   );
   return new ApiResponse(StatusCodes.OK, data, "Announcement generated").send(res);
 });
@@ -435,17 +425,11 @@ export const groupTopics = asyncHandler(async (req, res) => {
     {
       featureKey: "group_ai",
       telemetryFeature: "group.topics",
-      provider: "internal",
+      provider: "gemini",
       category: "analysis",
       usageType: "analysis",
     },
-    () => ({
-      topics: [
-        "What are your top productivity tools this week?",
-        "Share your favorite tech stack or design system pattern!",
-        "Weekend plans and open-source project updates",
-      ],
-    }),
+    (uid) => aiGroupService.suggestGroupTopics({ context: req.query.context, userId: uid }).then((topics) => ({ topics })),
   );
   return new ApiResponse(StatusCodes.OK, data, "Discussion topics suggested").send(res);
 });
@@ -456,34 +440,27 @@ export const extractCalendar = asyncHandler(async (req, res) => {
     {
       featureKey: "productivity",
       telemetryFeature: "productivity.calendar",
-      provider: "internal",
+      provider: "gemini",
       category: "analysis",
       usageType: "analysis",
     },
-    () => {
-      const text = req.body.text || "Meeting tomorrow at 3 PM";
-      const start = new Date(Date.now() + 24 * 60 * 60 * 1000);
-      const end = new Date(start.getTime() + 60 * 60 * 1000);
-      return {
-        event: {
-          title: text.slice(0, 50),
-          startDate: start.toISOString(),
-          endDate: end.toISOString(),
-          allDay: false,
-          location: "Chatty Video Call",
-        },
-      };
-    },
+    (uid) => aiGroupService.extractCalendarEvent({ text: req.body.text, timezone: req.body.timezone, currentDateTime: req.body.currentDateTime, userId: uid }),
   );
   return new ApiResponse(StatusCodes.OK, data, "Calendar event extracted").send(res);
 });
 
 export const updatePreferences = asyncHandler(async (req, res) => {
+  const parsed = z.object({
+    preferredStyle: z.enum(["concise", "detailed", "friendly", "professional"]).optional(),
+    defaultLanguage: z.string().trim().min(2).max(16).optional(),
+    customPersona: z.string().trim().max(500).optional(),
+    optOutPersonalization: z.boolean().optional(),
+  }).strict().refine((value) => Object.keys(value).length > 0, "At least one preference is required.").safeParse(req.body);
+  if (!parsed.success) throw ApiError.badRequest(parsed.error.issues[0]?.message || "Invalid AI preferences.");
   const uid = getAuthUserId(req);
-  const { preferredStyle, defaultLanguage, customPersona, optOutPersonalization } = req.body;
   const prefs = await AIPreferences.findOneAndUpdate(
     { userId: uid },
-    { preferredStyle, defaultLanguage, customPersona, optOutPersonalization },
+    { $set: parsed.data },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
   return new ApiResponse(StatusCodes.OK, prefs, "AI Preferences updated").send(res);
@@ -497,13 +474,20 @@ export const getPreferences = asyncHandler(async (req, res) => {
 });
 
 export const getInsights = asyncHandler(async (req, res) => {
+  const userId = getAuthUserId(req);
+  const [conversations, preferences] = await Promise.all([
+    AIConversation.find({ userId }).select("topic messages updatedAt").sort({ updatedAt: -1 }).limit(100).lean(),
+    AIPreferences.findOne({ userId }).select("preferredStyle defaultLanguage").lean(),
+  ]);
+  const topics = [...new Set(conversations.map((item) => item.topic).filter((topic) => typeof topic === "string" && topic.trim()))].slice(0, 10);
   return new ApiResponse(
     StatusCodes.OK,
     {
-      messagingVelocity: "Active",
-      dominantSentiment: "Positive (84%)",
-      topTopics: ["Productivity", "Development", "Design"],
-      averageResponseTime: "< 2 mins",
+      conversationCount: conversations.length,
+      messageCount: conversations.reduce((count, item) => count + (Array.isArray(item.messages) ? item.messages.length : 0), 0),
+      recentTopics: topics,
+      preferences: preferences || {},
+      computedAt: new Date().toISOString(),
     },
     "Chat insights generated",
   ).send(res);
@@ -611,23 +595,27 @@ export const purgeAiMemory = asyncHandler(async (req, res) => {
  * ------------------------------------------------------------- */
 
 export const transcribeAudio = asyncHandler(async (req, res) => {
-  const data = await executeAiAction(
-    req,
-    {
-      featureKey: "voice_studio",
-      telemetryFeature: "voice.transcribe",
-      provider: "local",
-      category: "voice",
-      usageType: "voice",
-    },
-    (uid) =>
-      aiVoiceService.transcribeAudio({
-        audioUrl: req.body.audioUrl,
-        mimeType: req.body.mimeType,
+  if (!req.file) throw ApiError.badRequest("Upload an audio file in the 'audio' field.");
+  try {
+    const data = await executeAiAction(
+      req,
+      {
+        featureKey: "voice_studio",
+        telemetryFeature: "voice.transcribe",
+        provider: "gemini",
+        category: "voice",
+        usageType: "voice",
+      },
+      async (uid) => aiVoiceService.transcribeAudio({
+        audioBuffer: await readFile(req.file.path),
+        mimeType: req.file.mimetype,
         userId: uid,
       }),
-  );
-  return new ApiResponse(StatusCodes.OK, data, "Audio transcribed").send(res);
+    );
+    return new ApiResponse(StatusCodes.OK, data, "Audio transcribed").send(res);
+  } finally {
+    cleanupMulterFiles(req);
+  }
 });
 
 export const synthesizeSpeech = asyncHandler(async (req, res) => {
@@ -636,7 +624,7 @@ export const synthesizeSpeech = asyncHandler(async (req, res) => {
     {
       featureKey: "voice_studio",
       telemetryFeature: "voice.tts",
-      provider: "local",
+      provider: "gemini",
       category: "voice",
       usageType: "voice",
     },
@@ -651,7 +639,7 @@ export const summarizeVoiceNote = asyncHandler(async (req, res) => {
     {
       featureKey: "voice_studio",
       telemetryFeature: "voice.summary",
-      provider: "local",
+      provider: "gemini",
       category: "voice",
       usageType: "voice",
     },
@@ -736,7 +724,7 @@ export const suggestReminders = asyncHandler(async (req, res) => {
     {
       featureKey: "productivity",
       telemetryFeature: "productivity.reminders",
-      provider: "local",
+      provider: "gemini",
       category: "analysis",
       usageType: "analysis",
     },
@@ -745,6 +733,8 @@ export const suggestReminders = asyncHandler(async (req, res) => {
         text: req.body.text,
         chatId: req.body.chatId,
         userId: uid,
+        timezone: req.body.timezone,
+        currentDateTime: req.body.currentDateTime,
       }),
   );
   return new ApiResponse(StatusCodes.OK, data, "Reminders suggested").send(res);
@@ -756,7 +746,7 @@ export const getDailyDigest = asyncHandler(async (req, res) => {
     {
       featureKey: "productivity",
       telemetryFeature: "productivity.digest",
-      provider: "local",
+      provider: "gemini",
       category: "analysis",
       usageType: "analysis",
     },
@@ -853,11 +843,11 @@ export const callCaption = asyncHandler(async (req, res) => {
     {
       featureKey: "calling_ai",
       telemetryFeature: "calling.caption",
-      provider: "local",
+      provider: "gemini",
       category: "calling",
       usageType: "analysis",
     },
-    () => aiCallService.generateCallCaption(req.body),
+    (uid) => aiCallService.generateCallCaption({ ...req.body, userId: uid }),
   );
   return new ApiResponse(StatusCodes.OK, data, "Call caption processed").send(res);
 });
@@ -868,11 +858,11 @@ export const summarizeCall = asyncHandler(async (req, res) => {
     {
       featureKey: "calling_ai",
       telemetryFeature: "calling.summary",
-      provider: "local",
+      provider: "gemini",
       category: "calling",
       usageType: "analysis",
     },
-    () => aiCallService.summarizeCall(req.body),
+    (uid) => aiCallService.summarizeCall({ ...req.body, userId: uid }),
   );
   return new ApiResponse(StatusCodes.OK, data, "Call summarized").send(res);
 });
@@ -883,11 +873,11 @@ export const meetingMinutes = asyncHandler(async (req, res) => {
     {
       featureKey: "calling_ai",
       telemetryFeature: "calling.minutes",
-      provider: "local",
+      provider: "gemini",
       category: "calling",
       usageType: "analysis",
     },
-    () => aiCallService.extractMeetingMinutes(req.body),
+    (uid) => aiCallService.extractMeetingMinutes({ ...req.body, userId: uid }),
   );
   return new ApiResponse(StatusCodes.OK, data, "Meeting minutes extracted").send(res);
 });

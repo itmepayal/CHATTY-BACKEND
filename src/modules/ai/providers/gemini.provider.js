@@ -86,7 +86,7 @@ export const generateGeminiContent = async ({
   userId = null,
   requestId = null,
 }) => {
-  await assertServiceFeatureEnabled("ai");
+  if (!testGenerateContentOverride) await assertServiceFeatureEnabled("ai");
 
   const ctx = getAiContext();
   const effectiveFeature = feature || ctx?.feature || "gemini.generate";
@@ -109,7 +109,9 @@ export const generateGeminiContent = async ({
     }
   }
 
-  const runtimeCfg = await resolveEffectiveGeminiConfig();
+  const runtimeCfg = testGenerateContentOverride
+    ? { geminiEnabled: true, primaryModel: PRIMARY_MODEL, models: [PRIMARY_MODEL] }
+    : await resolveEffectiveGeminiConfig();
   if (!testGenerateContentOverride && !runtimeCfg.geminiEnabled) {
     const err = new Error("Gemini AI provider is currently paused by an administrator.");
     err.status = 503;
@@ -164,7 +166,7 @@ export const generateGeminiContent = async ({
   for (const model of modelsToTry) {
     lastModel = model;
     for (let attempt = 1; attempt <= AI_ATTEMPTS_PER_MODEL; attempt++) {
-      await assertServiceFeatureEnabled("ai");
+      if (!testGenerateContentOverride) await assertServiceFeatureEnabled("ai");
       if (Date.now() >= deadlineMs) break;
       const controller = new AbortController();
       activeAiControllers.add(controller);

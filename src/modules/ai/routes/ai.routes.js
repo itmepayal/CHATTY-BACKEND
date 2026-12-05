@@ -12,6 +12,7 @@ import {
   validateHinglishBody,
   validateChatbotBody,
 } from "../validations/ai.validation.js";
+import upload, { enforceTypeSizeLimit, autoCleanupMulterOnFailure } from "../../../middlewares/multer.middleware.js";
 
 const router = Router();
 
@@ -42,7 +43,6 @@ router.post("/memory/items", aiController.createMemoryItem);
 router.delete("/memory/items/:id", aiController.deleteMemoryItem);
 router.delete("/memory", aiController.purgeAiMemory);
 
-/* Enforce global aiAssistantEnabled flag on all AI inference / generation routes */
 router.use(requireAiEnabled);
 
 /* 1. Messaging & Writing */
@@ -67,7 +67,7 @@ router.post("/group/announcement", aiController.groupAnnouncement);
 router.get("/group/topics", aiController.groupTopics);
 
 /* 2. Voice Studio */
-router.post("/voice/transcribe", aiController.transcribeAudio);
+router.post("/voice/transcribe", upload.single("audio"), enforceTypeSizeLimit, autoCleanupMulterOnFailure, aiController.transcribeAudio);
 router.post("/voice/speech", aiController.synthesizeSpeech);
 router.post("/voice/summarize", aiController.summarizeVoiceNote);
 

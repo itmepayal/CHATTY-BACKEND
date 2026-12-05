@@ -30,7 +30,7 @@ export const translateMessage = async ({ text, targetLanguage = "en" }) => {
         input: clean,
       });
       return { original: clean, translated: output.trim(), targetLanguage };
-    } catch (_e) {}
+    } catch (error) { throw error; }
   }
 
   // Fast Hinglish translation if target is English
@@ -39,7 +39,7 @@ export const translateMessage = async ({ text, targetLanguage = "en" }) => {
     return { original: clean, translated, targetLanguage, mode: "local" };
   }
 
-  return { original: clean, translated: clean, targetLanguage, note: "Original returned as fallback" };
+  throw Object.assign(new Error("Translation is unavailable until a Gemini provider is configured."), { statusCode: 503, code: "PROVIDER_UNCONFIGURED" });
 };
 
 export const detectLanguage = async (text) => {
@@ -69,7 +69,7 @@ export const hinglishToEnglish = async (rawText) => {
         input: text,
       });
       return { original: text, translated: output.trim() };
-    } catch (_err) {}
+    } catch (error) { throw error; }
   }
 
   const translated = runLocalHinglish(text);

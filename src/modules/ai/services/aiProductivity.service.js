@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { AITask } from "../models/ai-task.model.js";
 import { Reminder } from "../models/reminder.model.js";
-import { reminderDedupeKeyFor } from "./reminder.service.js";
+import { reminderDedupeKeyFor, detectReminders } from "./reminder.service.js";
 import { generateGeminiContent } from "../providers/gemini.provider.js";
 
 const validPriorities = new Set(["high", "medium", "low"]);
@@ -104,5 +104,11 @@ export const deleteTask = async (taskId, userId) => {
   return deleted;
 };
 
-export const suggestReminders = async () => ({ reminderSuggested: false });
+export const suggestReminders = async ({ text, chatId, userId, timezone, currentDateTime }) => {
+  const result = await detectReminders({ text, sourceChatId: chatId, userId, timezone, currentDateTime });
+  return {
+    ...result,
+    reminderSuggested: result.reminders.length > 0,
+  };
+};
 export const updateTaskStatus = (taskId, userId, status) => updateTask(taskId, userId, { status: status === "completed" ? "done" : status === "pending" ? "open" : status });

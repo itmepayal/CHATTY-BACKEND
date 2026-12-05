@@ -1,15 +1,32 @@
 import { generateGeminiContent } from "../providers/gemini.provider.js";
 import { AIConversation } from "../models/ai-conversation.model.js";
-import { geminiApiKey } from "../../../shared/constants/app.constants.js";
 import { sanitizeText } from "../utils/ai-validators.js";
 
 export const chatWithAssistant = async ({
   userId,
   message,
   conversationId = null,
+  messages = [],
 }) => {
   const clean = sanitizeText(message || "");
   if (!clean) throw new Error("Message cannot be empty.");
+
+  if (!userId) {
+    const publicHistory = Array.isArray(messages) ? messages.slice(-10) : [];
+    const input = publicHistory.length
+      ? publicHistory.map((item) => ({
+          role: item.role === "assistant" ? "model" : "user",
+          parts: [{ text: sanitizeText(item.content || "") }],
+        })).filter((item) => item.parts[0].text)
+      : [{ role: "user", parts: [{ text: clean }] }];
+    if (!input.length || input[input.length - 1].role !== "user") input.push({ role: "user", parts: [{ text: clean }] });
+    const reply = await generateGeminiContent({
+      feature: "assistant.chatbot",
+      systemPrompt: "You are Chatty AI, a helpful public assistant. Do not claim access to a user's chats, account or private data.",
+      input,
+    });
+    return { reply };
+  }
 
   let conversation = null;
   if (conversationId) {
@@ -35,19 +52,12 @@ export const chatWithAssistant = async ({
     parts: [{ text: m.content }],
   }));
 
-  let replyText = "";
-  if (geminiApiKey) {
-    try {
-      replyText = await generateGeminiContent({
-        systemPrompt: "You are Chatty AI, an intelligent, helpful, and friendly real-time chat assistant.",
-        input: chatHistory,
-      });
-    } catch (_e) {
-      replyText = `Hello! I received your message: "${clean}". As Chatty AI, I'm here to assist you with messaging, tasks, translations, and summaries!`;
-    }
-  } else {
-    replyText = `Hello! I received your message: "${clean}". Chatty AI local assistant is active and ready to help.`;
-  }
+  const replyText = await generateGeminiContent({
+    userId,
+    feature: "assistant.chat",
+    systemPrompt: "You are Chatty AI, an intelligent, helpful, and friendly real-time chat assistant.",
+    input: chatHistory,
+  });
 
   conversation.messages.push({
     role: "assistant",
