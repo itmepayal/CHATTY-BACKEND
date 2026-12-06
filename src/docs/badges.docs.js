@@ -65,7 +65,7 @@
  *         required: true
  *         schema: { type: string }
  *     responses:
- *       200: { description: User badges fetched }
+ *       200: { description: User badges fetched. data.visibility is "visible" or "hidden"; hidden responses contain no badge metadata. }
  *       400: { $ref: '#/components/responses/BadRequest' }
  *       401: { $ref: '#/components/responses/Unauthorized' }
  *

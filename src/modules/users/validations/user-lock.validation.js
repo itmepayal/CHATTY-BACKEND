@@ -9,8 +9,8 @@ const platformSchema = z.string().trim().min(1).max(40).optional();
 
 export const verifyLockPinSchema = z.object({
   pin: pinStringSchema,
-  chatId: z.string().optional(),
-  scope: z.string().optional(),
+  chatId: z.string().trim().min(1).max(64).optional(),
+  scope: z.string().trim().min(1).max(64).optional(),
   deviceId: deviceIdSchema,
   platform: platformSchema,
 });
@@ -18,7 +18,7 @@ export const verifyLockPinSchema = z.object({
 export const setupLockPinSchema = z.object({
   pin: pinStringSchema,
   timeout: z.enum(["immediately", "1m", "5m", "15m", "1h"]).optional(),
-  scope: z.string().optional(),
+  scope: z.enum(["app", "chat"]).optional(),
   deviceId: deviceIdSchema,
   platform: platformSchema,
 });

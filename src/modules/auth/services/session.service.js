@@ -20,6 +20,7 @@ import {
   io,
   disconnectUserSession,
   disconnectOtherUserSessions,
+  emitToUserSession,
 } from "../../../infrastructure/socket/socket.js";
 import { formatDistanceToNow } from "../../../shared/utils/time-utils.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
@@ -156,10 +157,6 @@ const formatSession = (session, currentSessionId) => {
   };
 };
 
-const emitSessionEvent = (userId, event, payload) => {
-  io.to(String(userId)).emit(event, payload);
-};
-
 export const listUserSessions = async ({ userId, currentSessionId }) => {
   const sessions = await findActiveSessionsForUser(userId);
 
@@ -179,7 +176,7 @@ export const revokeUserSession = async ({ userId, sessionId }) => {
   session.revoked = true;
   await session.save();
 
-  emitSessionEvent(userId, "session:revoked", {
+  await emitToUserSession(userId, session._id, "session:revoked", {
     sessionId: String(session._id),
   });
   await disconnectUserSession(userId, session._id);
@@ -203,7 +200,7 @@ export const revokeOtherUserSessions = async ({ userId, currentSessionId }) => {
     currentSessionId,
   );
 
-  emitSessionEvent(userId, "session:revoke-others", {
+  io.to(String(userId)).emit("session:revoke-others", {
     keepSessionId: currentSessionId || null,
   });
   await disconnectOtherUserSessions(userId, currentSessionId);

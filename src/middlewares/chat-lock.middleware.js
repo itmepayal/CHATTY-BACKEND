@@ -70,8 +70,8 @@ export const requireChatUnlocked = (chatIdParam = "id") => {
         });
       }
 
-      // Verify scope: must be "app" or match targetChatId
-      if (decoded.scope !== "app" && String(decoded.scope) !== targetChatId) {
+      // Chat Lock credentials are explicitly scoped to this conversation.
+      if (String(decoded.scope) !== targetChatId) {
         return res.status(StatusCodes.LOCKED).json({
           success: false,
           code: "CHAT_LOCKED",
@@ -82,7 +82,7 @@ export const requireChatUnlocked = (chatIdParam = "id") => {
       // Verify lockEpoch against matching device entry (if token is device-scoped) or user's global lockEpoch
       const userDoc = await userRepository
         .findById(userId)
-        .select("+lockEpoch +deviceAppLocks");
+        .select("+lockEpoch +chatLockEpoch +deviceAppLocks");
       if (userDoc && decoded.lockEpoch !== undefined) {
         const deviceEntry =
           decoded.deviceId && Array.isArray(userDoc.deviceAppLocks)
@@ -90,7 +90,7 @@ export const requireChatUnlocked = (chatIdParam = "id") => {
             : null;
         const currentEpoch = deviceEntry
           ? deviceEntry.lockEpoch || 0
-          : userDoc.lockEpoch || 0;
+          : userDoc.chatLockEpoch || 0;
         if (decoded.lockEpoch < currentEpoch) {
           return res.status(StatusCodes.LOCKED).json({
             success: false,

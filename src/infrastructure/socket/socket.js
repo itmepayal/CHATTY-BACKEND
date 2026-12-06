@@ -142,6 +142,20 @@ export const disconnectUserSession = async (userId, sessionId) => {
   }
 };
 
+export const emitToUserSession = async (userId, sessionId, event, payload) => {
+  if (!userId || !sessionId || !event) return;
+  try {
+    const sockets = await io.in(String(userId)).fetchSockets();
+    for (const socket of sockets) {
+      if (String(socket.data?.sessionId || "") === String(sessionId)) {
+        socket.emit(event, payload);
+      }
+    }
+  } catch (err) {
+    console.error("[socket] emitToUserSession error:", err?.message || err);
+  }
+};
+
 export const disconnectOtherUserSessions = async (userId, keepSessionId) => {
   if (!userId) return;
   try {

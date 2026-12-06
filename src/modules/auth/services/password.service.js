@@ -94,6 +94,7 @@ export const resetPassword = async ({ token, password, confirmPassword }) => {
   user.passwordResetExpires = undefined;
   user.tokenVersion = (user.tokenVersion || 0) + 1;
   user.lockEpoch = (user.lockEpoch || 0) + 1;
+  user.chatLockEpoch = (user.chatLockEpoch || 0) + 1;
   await user.save();
 
   await sessionRepository.revokeAllForUser(user._id).catch(() => {});
@@ -119,7 +120,7 @@ export const changePassword = async ({
 
   const user = await userRepository.findByIdSelect(
     userId,
-    "+password +lockEpoch +tokenVersion",
+    "+password +lockEpoch +chatLockEpoch +tokenVersion",
   );
   if (!user) {
     throw new ApiError(StatusCodes.UNAUTHORIZED, AUTH_MESSAGES.USER_NOT_FOUND);
@@ -136,6 +137,7 @@ export const changePassword = async ({
   user.password = newPassword;
   user.tokenVersion = (user.tokenVersion || 0) + 1;
   user.lockEpoch = (user.lockEpoch || 0) + 1;
+  user.chatLockEpoch = (user.chatLockEpoch || 0) + 1;
   await user.save();
 
   let replacementToken = null;

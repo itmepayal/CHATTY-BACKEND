@@ -34,7 +34,7 @@ export const buildAuthUserPayload = (user, tokens = null, extra = {}) => {
     lockedChats: toIdList(user.lockedChats),
     appLockEnabled: false,
     appLockTimeout: "immediately",
-    chatLockEnabled: Boolean(user.appLockPinHash),
+    chatLockEnabled: Boolean(user.chatLockPinHash),
     ...prefsPayload(user),
     ...(tokens ? { token: tokens } : {}),
     account: {

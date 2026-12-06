@@ -463,8 +463,12 @@ export const getUserAchievements = async (userId) => {
 
   const achieved = achievements.filter((a) => a.isUnlocked);
   const inProgress = achievements
-    .filter((a) => !a.isUnlocked)
+    .filter((a) => !a.isUnlocked && a.currentProgress > 0)
     .sort((a, b) => b.percentage - a.percentage);
+  const lockedCount = Math.max(
+    0,
+    totalBadges - unlockedCount - inProgress.length,
+  );
 
   const streakProg = userProgress.find(
     (p) => p.criteriaType === "streak_days" || p.badgeSlug === "streak_master",
@@ -479,6 +483,7 @@ export const getUserAchievements = async (userId) => {
       totalBadges,
       unlockedCount,
       inProgressCount: inProgress.length,
+      lockedCount,
       completionPercentage: totalCompletionPercent,
       totalCompletionPercent,
       streak,
@@ -491,36 +496,42 @@ export const getUserAchievements = async (userId) => {
  * Returns a user's earned badges, filtered by privacy settings if viewerId != userId.
  * Preserves earned awards even if the badge definition was later disabled or archived.
  */
-export const getUserEarnedBadges = async (userId, viewerId = null) => {
+export const getUserEarnedBadgeResult = async (userId, viewerId = null) => {
   const isOwner = String(userId) === String(viewerId);
 
   if (!isOwner) {
     const user = await User.findById(userId)
       .select("badgeVisibility blockedUsers")
       .lean();
-    if (!user) return [];
-    if (user.badgeVisibility === "private") return [];
-    if (user.blockedUsers?.map(String).includes(String(viewerId))) return [];
+    if (!user) return { badges: [], visibility: "hidden" };
+    if (user.badgeVisibility === "private") return { badges: [], visibility: "hidden" };
+    if (user.blockedUsers?.map(String).includes(String(viewerId))) return { badges: [], visibility: "hidden" };
     if (
       viewerId &&
       (await User.exists({ _id: viewerId, blockedUsers: userId }))
     ) {
-      return [];
+      return { badges: [], visibility: "hidden" };
     }
     if (
       user.badgeVisibility === "contacts" &&
       !(await Contact.exists({ ownerId: userId, contactId: viewerId }))
     ) {
-      return [];
+      return { badges: [], visibility: "hidden" };
     }
   }
 
-  const userBadges = await UserBadge.find({ userId, isRevoked: false })
+  // Awards created before revocation tracking have no isRevoked field. Since
+  // only an explicit true value marks an award revoked, include those legacy
+  // earned records instead of silently filtering them out.
+  const userBadges = await UserBadge.find({
+    userId,
+    $or: [{ isRevoked: false }, { isRevoked: { $exists: false } }],
+  })
     .populate("badgeId")
     .sort({ isFeatured: -1, unlockedAt: -1 })
     .lean();
 
-  return userBadges
+  const badges = userBadges
     .filter((ub) => ub.badgeId && !ub.badgeId.isDeleted)
     .map((ub) => ({
       _id: ub._id,
@@ -541,7 +552,12 @@ export const getUserEarnedBadges = async (userId, viewerId = null) => {
       displayOrder: ub.displayOrder,
       badge: ub.badgeId,
     }));
+  return { badges, visibility: "visible" };
 };
+
+// Backwards-compatible list API for existing achievement consumers.
+export const getUserEarnedBadges = async (userId, viewerId = null) =>
+  (await getUserEarnedBadgeResult(userId, viewerId)).badges;
 
 /**
  * Updates a user's featured badge.

@@ -58,7 +58,7 @@ export const verifyLockPin = async ({
   const user = await userRepository
     .findById(userId)
     .select(
-      "+appLockPinHash +lockFailedAttempts +lockoutUntil +lockEpoch +deviceAppLocks",
+      "+appLockPinHash +chatLockPinHash +lockFailedAttempts +lockoutUntil +lockEpoch +chatLockFailedAttempts +chatLockoutUntil +chatLockEpoch +deviceAppLocks",
     );
 
   if (!user) {
@@ -66,6 +66,44 @@ export const verifyLockPin = async ({
   }
 
   const targetScope = scope || (chatId ? String(chatId) : "app");
+  // Chat Lock is account scoped and intentionally independent from device App Lock.
+  if (targetScope !== "app") {
+    if (targetScope === "chat" || !chatId || String(chatId) !== String(targetScope)) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "A conversation ID is required to verify Chat Lock.");
+    }
+    const chatHash = user.chatLockPinHash || user.appLockPinHash; // legacy accounts remain unlockable
+    if (!chatHash) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Chat Lock PIN is not configured.");
+    }
+    if (user.chatLockoutUntil && user.chatLockoutUntil > new Date()) {
+      const remaining = Math.max(1, Math.ceil((user.chatLockoutUntil.getTime() - Date.now()) / 1000));
+      throw buildLockoutError(remaining, "Too many failed attempts. Locked for");
+    }
+    const matches = await verifyPinHash(pin, chatHash);
+    if (!matches) {
+      const attempts = (user.chatLockFailedAttempts || 0) + 1;
+      const cooldown = getLockoutCooldownSeconds(attempts);
+      await userRepository.findByIdAndUpdate(userId, {
+        chatLockFailedAttempts: attempts,
+        chatLockoutUntil: cooldown ? new Date(Date.now() + cooldown * 1000) : null,
+      });
+      if (cooldown) throw buildLockoutError(cooldown, "Too many failed attempts. Locked for");
+      throw new ApiError(StatusCodes.UNAUTHORIZED, "Incorrect Chat Lock PIN.", {
+        remainingAttempts: Math.max(0, 5 - attempts),
+      });
+    }
+    await userRepository.findByIdAndUpdate(userId, {
+      chatLockFailedAttempts: 0,
+      chatLockoutUntil: null,
+    });
+    return {
+      unlockToken: generateUnlockToken({
+        userId, sessionId, scope: targetScope, lockEpoch: user.chatLockEpoch || 0,
+      }),
+      scope: targetScope,
+      expiresIn: UNLOCK_TOKEN_EXPIRY_SECONDS,
+    };
+  }
   const cleanDeviceId =
     typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : null;
   const deviceEntry = findDeviceEntry(user, cleanDeviceId);
@@ -240,7 +278,7 @@ export const setupLockPin = async ({
 
   const user = await userRepository
     .findById(userId)
-    .select("+lockEpoch +deviceAppLocks");
+    .select("+lockEpoch +chatLockEpoch +deviceAppLocks");
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
   }
@@ -249,7 +287,24 @@ export const setupLockPin = async ({
   const cleanDeviceId =
     typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : null;
 
-  if (cleanDeviceId && scope !== "chat") {
+  if (scope === "chat") {
+    const nextEpoch = (user.chatLockEpoch || 0) + 1;
+    await userRepository.findByIdAndUpdate(userId, {
+      chatLockPinHash: pinHash,
+      chatLockFailedAttempts: 0,
+      chatLockoutUntil: null,
+      chatLockEpoch: nextEpoch,
+    });
+    await refreshPrivacy(userId);
+    return {
+      unlockToken: generateUnlockToken({ userId, sessionId, scope: "chat", lockEpoch: nextEpoch }),
+      scope: "chat",
+      expiresIn: UNLOCK_TOKEN_EXPIRY_SECONDS,
+      chatLockEnabled: true,
+    };
+  }
+
+  if (cleanDeviceId) {
     const list = toPlainDeviceList(user.deviceAppLocks);
     const idx = list.findIndex((d) => d?.deviceId === cleanDeviceId);
     const prevEpoch = idx >= 0 ? list[idx].lockEpoch || 0 : 0;
@@ -311,7 +366,7 @@ export const setupLockPin = async ({
   });
 
   console.log(
-    `[lock:setup] Chat lock PIN configured for user ${userId} from IP ${ip}`,
+    `[lock:setup] Legacy account App Lock PIN configured for user ${userId} from IP ${ip}`,
   );
 
   await refreshPrivacy(userId);

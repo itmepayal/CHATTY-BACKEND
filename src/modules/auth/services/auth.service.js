@@ -29,9 +29,8 @@ import {
   validateLoginAlertsInput,
 } from "../validations/auth.validation.js";
 import {
-  io,
-  disconnectUser,
   disconnectUserSession,
+  emitToUserSession,
 } from "../../../infrastructure/socket/socket.js";
 
 export const register = async ({
@@ -288,14 +287,11 @@ export const logout = async ({
   if (targetSessionId) {
     await sessionRepository.revokeById(targetSessionId).catch(() => {});
     if (userId) {
-      io.to(String(userId)).emit("session:revoked", {
+      await emitToUserSession(userId, targetSessionId, "session:revoked", {
         sessionId: targetSessionId,
       });
       await disconnectUserSession(userId, targetSessionId);
     }
-  } else if (userId) {
-    await sessionRepository.revokeAllForUser(userId).catch(() => {});
-    await disconnectUser(userId);
   }
 
   return { message: AUTH_MESSAGES.LOGOUT_SUCCESS };

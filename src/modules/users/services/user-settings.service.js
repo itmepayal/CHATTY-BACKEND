@@ -20,7 +20,7 @@ import {
   STATUS_VIS,
   PRIVACY_PROJECTION_FIELDS as PRIVACY_SELECT,
 } from "../../privacy/constants/privacy.constants.js";
-import { refreshPrivacy } from "../../../infrastructure/socket/socket.js";
+import { io, refreshPrivacy } from "../../../infrastructure/socket/socket.js";
 import {
   verifyUnlockToken,
   verifyPinHash,
@@ -41,11 +41,7 @@ const formatPrivacy = (u, deviceId = null) => {
     (u.showOnlineStatus === false ? "nobody" : "everyone");
   const deviceEntry = findDeviceLockEntry(u, deviceId);
   const appLockEnabled = Boolean(deviceEntry?.enabled && deviceEntry?.pinHash);
-  const chatLockEnabled = Boolean(
-    u.appLockPinHash ||
-      (Array.isArray(u.deviceAppLocks) &&
-        u.deviceAppLocks.some((d) => Boolean(d?.enabled && d?.pinHash))),
-  );
+  const chatLockEnabled = Boolean(u.chatLockPinHash);
   return {
     showOnlineStatus: onlineStatusVisibility !== "nobody",
     readReceipts: u.readReceipts !== false,
@@ -73,7 +69,7 @@ const formatPrivacy = (u, deviceId = null) => {
 export const getPrivacy = async (userId, deviceId = null) => {
   const user = await userRepository
     .findById(userId)
-    .select(PRIVACY_SELECT + " +appLockPinHash +deviceAppLocks");
+    .select(PRIVACY_SELECT + " +appLockPinHash +chatLockPinHash +deviceAppLocks");
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
   }
@@ -84,7 +80,7 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
   const existingUser = await userRepository
     .findById(userId)
     .select(
-      "+appLockPinHash +password +lockEpoch +deviceAppLocks lockedChats appLockEnabled",
+      "+appLockPinHash +chatLockPinHash +password +lockEpoch +chatLockEpoch +deviceAppLocks lockedChats appLockEnabled",
     );
   if (!existingUser) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
@@ -239,10 +235,12 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
     $set.appLockPinHash === null && Boolean(existingUser.appLockPinHash);
 
   let isRemovingLockedChat = false;
+  const currentLockedChats = (existingUser.lockedChats || []).map(String);
+  let removedLockedChats = [];
   if ($set.lockedChats !== undefined) {
-    const currentLocked = (existingUser.lockedChats || []).map(String);
     const newLockedSet = new Set($set.lockedChats.map(String));
-    isRemovingLockedChat = currentLocked.some((cid) => !newLockedSet.has(cid));
+    removedLockedChats = currentLockedChats.filter((cid) => !newLockedSet.has(cid));
+    isRemovingLockedChat = removedLockedChats.length > 0;
   }
 
   if (isDisablingAppLock || isClearingLegacyPin || isRemovingLockedChat) {
@@ -261,8 +259,10 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
       if (
         decoded &&
         decoded.userId === String(userId) &&
-        decoded.scope === "app" &&
-        decoded.lockEpoch >= minEpoch
+        (decoded.scope === "app" && decoded.lockEpoch >= minEpoch ||
+          isRemovingLockedChat && decoded.scope !== "app" &&
+          decoded.lockEpoch >= (existingUser.chatLockEpoch || 0) &&
+          removedLockedChats.includes(String(decoded.scope)))
       ) {
         authorized = true;
       }
@@ -270,7 +270,10 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
 
     const candidatePin = body.pin || body.currentPin;
     if (!authorized && typeof candidatePin === "string" && candidatePin.length > 0) {
-      if (existingDeviceEntry?.pinHash) {
+      if (existingUser.chatLockPinHash) {
+        authorized = await verifyPinHash(candidatePin, existingUser.chatLockPinHash);
+      }
+      if (!authorized && existingDeviceEntry?.pinHash) {
         authorized = await verifyPinHash(candidatePin, existingDeviceEntry.pinHash);
       }
       if (!authorized && existingUser.appLockPinHash) {
@@ -339,7 +342,7 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
 
   const updated = await userRepository
     .findByIdAndUpdate(userId, { $set }, { new: true, runValidators: true })
-    .select(PRIVACY_SELECT + " +appLockPinHash +deviceAppLocks");
+        .select(PRIVACY_SELECT + " +appLockPinHash +chatLockPinHash +deviceAppLocks");
 
   if (!updated) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
@@ -525,10 +528,16 @@ export const setAppearanceSettings = async (userId, body) => {
     timeFormat: updated.timeFormat ?? updated.appearanceTimeFormat ?? "12h",
   };
 
-  return {
+  const result = {
     appearance,
     ...appearance,
   };
+  io.to(String(userId)).emit("settings:appearance:updated", {
+    userId: String(userId),
+    appearance,
+    updatedAt: new Date().toISOString(),
+  });
+  return result;
 };
 
 const userSettingsService = {

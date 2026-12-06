@@ -61,7 +61,8 @@ async function runLockServerSecurityTests() {
       const privRes = await request(env.app)
         .get("/api/v1/users/privacy")
         .set("Cookie", aliceCookies);
-      assert.equal(privRes.body.data.appLockEnabled, true);
+      // A legacy server PIN alone does not enable device-scoped App Lock.
+      assert.equal(privRes.body.data.appLockEnabled, false);
     });
 
     // 3. Verify PIN with POST /users/lock/verify
@@ -122,6 +123,12 @@ async function runLockServerSecurityTests() {
         .send({ text: "Secret message from Bob" });
       assert.equal(sendRes.status, 201);
 
+      const chatPin = await request(env.app)
+        .post("/api/v1/users/lock/setup")
+        .set("Cookie", aliceCookies)
+        .send({ pin: "1234", scope: "chat" });
+      assert.equal(chatPin.status, 200);
+
       // Alice locks Bob's chat
       const lockRes = await request(env.app)
         .patch("/api/v1/users/privacy")
@@ -147,7 +154,7 @@ async function runLockServerSecurityTests() {
       const verifyRes = await request(env.app)
         .post("/api/v1/users/lock/verify")
         .set("Cookie", aliceCookies)
-        .send({ pin: "1234", scope: "app" });
+        .send({ pin: "1234", scope: bobId, chatId: bobId });
       assert.equal(verifyRes.status, 200);
       const token = verifyRes.body.data.unlockToken;
 
@@ -182,7 +189,7 @@ async function runLockServerSecurityTests() {
       const verifyRes = await request(env.app)
         .post("/api/v1/users/lock/verify")
         .set("Cookie", aliceCookies)
-        .send({ pin: "1234", scope: "app" });
+        .send({ pin: "1234", scope: bobId, chatId: bobId });
       const token = verifyRes.body.data.unlockToken;
 
       const res = await request(env.app)
@@ -258,7 +265,7 @@ async function runLockServerSecurityTests() {
       const verifyRes = await request(env.app)
         .post("/api/v1/users/lock/verify")
         .set("Cookie", aliceCookies)
-        .send({ pin: "1234", scope: testGroupId });
+        .send({ pin: "1234", scope: testGroupId, chatId: testGroupId });
       assert.equal(verifyRes.status, 200);
       const oldToken = verifyRes.body.data.unlockToken;
 
@@ -302,7 +309,7 @@ async function runLockServerSecurityTests() {
       const newVerifyRes = await request(env.app)
         .post("/api/v1/users/lock/verify")
         .set("Cookie", newAliceCookies)
-        .send({ pin: "1234", scope: testGroupId });
+        .send({ pin: "1234", scope: testGroupId, chatId: testGroupId });
       assert.equal(newVerifyRes.status, 200);
       const newToken = newVerifyRes.body.data.unlockToken;
 

@@ -25,31 +25,13 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
   const [me, archivedSet] = await Promise.all([
     userRepository
       .findById(userId)
-      .select("blockedUsers readReceipts lockedChats +lockEpoch +deviceAppLocks")
+      .select("blockedUsers readReceipts lockedChats +chatLockEpoch")
       .lean(),
     getArchivedSet(userId),
   ]);
 
   const myBlockedSet = new Set((me?.blockedUsers || []).map(String));
   const myLockedSet = new Set((me?.lockedChats || []).map(String));
-
-  let isAppUnlocked = false;
-  if (options?.unlockToken && me) {
-    const devEntry = Array.isArray(me.deviceAppLocks)
-      ? me.deviceAppLocks.find((d) => d?.enabled)
-      : null;
-    if (
-      isUnlockTokenValid(
-        options.unlockToken,
-        userId,
-        options.sessionId,
-        "app",
-        devEntry ? devEntry.lockEpoch : me.lockEpoch,
-      )
-    ) {
-      isAppUnlocked = true;
-    }
-  }
 
   const convoAgg = await messageRepository.aggregate([
     {
@@ -221,15 +203,15 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
         user.readReceipts !== false;
 
       const isChatLocked = myLockedSet.has(otherId);
-      let isUnlocked = isAppUnlocked;
-      if (isChatLocked && !isUnlocked && options?.unlockToken && me) {
+      let isUnlocked = false;
+      if (isChatLocked && options?.unlockToken && me) {
         if (
           isUnlockTokenValid(
             options.unlockToken,
             userId,
             options.sessionId,
             otherId,
-            me.lockEpoch,
+            me.chatLockEpoch,
           )
         ) {
           isUnlocked = true;

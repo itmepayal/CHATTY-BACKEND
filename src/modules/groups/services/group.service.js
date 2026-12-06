@@ -1166,25 +1166,10 @@ export const getMyGroupsList = async (me, options = {}) => {
       ),
     getBlockedByMe(me),
     getArchivedGroupSet(me),
-    userRepository.findById(me).select("lockedChats +lockEpoch").lean(),
+    userRepository.findById(me).select("lockedChats +chatLockEpoch").lean(),
   ]);
 
   const myLockedSet = new Set((meDoc?.lockedChats || []).map(String));
-  let isAppUnlocked = false;
-  if (options?.unlockToken && meDoc) {
-    if (
-      isUnlockTokenValid(
-        options.unlockToken,
-        me,
-        options.sessionId,
-        "app",
-        meDoc.lockEpoch,
-      )
-    ) {
-      isAppUnlocked = true;
-    }
-  }
-
   const versions = await getLatestVersions(groups.map((g) => g._id));
   const allMemberIds = [
     ...new Set(
@@ -1221,15 +1206,15 @@ export const getMyGroupsList = async (me, options = {}) => {
       const last = await getLast(g._id, joinedAt, blocked);
 
       const isLocked = myLockedSet.has(String(g._id));
-      let isUnlocked = isAppUnlocked;
-      if (isLocked && !isUnlocked && options?.unlockToken && meDoc) {
+      let isUnlocked = false;
+      if (isLocked && options?.unlockToken && meDoc) {
         if (
           isUnlockTokenValid(
             options.unlockToken,
             me,
             options.sessionId,
             String(g._id),
-            meDoc.lockEpoch,
+            meDoc.chatLockEpoch,
           )
         ) {
           isUnlocked = true;

@@ -469,6 +469,12 @@ const UserSchema = new mongoose.Schema(
       select: false,
     },
 
+    // Conversation Lock has its own account credential and failure state.
+    chatLockPinHash: { type: String, default: null, select: false },
+    chatLockFailedAttempts: { type: Number, default: 0, select: false },
+    chatLockoutUntil: { type: Date, default: null, select: false },
+    chatLockEpoch: { type: Number, default: 0, select: false },
+
     lockFailedAttempts: {
       type: Number,
       default: 0,
@@ -713,6 +719,10 @@ const UserSchema = new mongoose.Schema(
         delete ret.e2eeBackupVersion;
         delete ret.e2eeBackupUpdatedAt;
         delete ret.appLockPinHash;
+        delete ret.chatLockPinHash;
+        delete ret.chatLockFailedAttempts;
+        delete ret.chatLockoutUntil;
+        delete ret.chatLockEpoch;
         delete ret.lockFailedAttempts;
         delete ret.lockoutUntil;
         delete ret.lockEpoch;
@@ -737,6 +747,10 @@ const UserSchema = new mongoose.Schema(
         delete ret.e2eeBackupVersion;
         delete ret.e2eeBackupUpdatedAt;
         delete ret.appLockPinHash;
+        delete ret.chatLockPinHash;
+        delete ret.chatLockFailedAttempts;
+        delete ret.chatLockoutUntil;
+        delete ret.chatLockEpoch;
         delete ret.lockFailedAttempts;
         delete ret.lockoutUntil;
         delete ret.lockEpoch;

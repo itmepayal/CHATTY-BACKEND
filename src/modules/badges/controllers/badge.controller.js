@@ -105,10 +105,11 @@ export const getUserBadges = async (req, res) => {
         .status(StatusCodes.BAD_REQUEST)
         .json({ success: false, message: "Invalid userId." });
     }
-    const [badges, userDoc] = await Promise.all([
-      achievementService.getUserEarnedBadges(userId, req.user?._id),
+    const [badgeResult, userDoc] = await Promise.all([
+      achievementService.getUserEarnedBadgeResult(userId, req.user?._id),
       User.findById(userId).populate("featuredBadge").lean(),
     ]);
+    const { badges, visibility } = badgeResult;
     return res.status(StatusCodes.OK).json({
       success: true,
       data: {
@@ -116,6 +117,8 @@ export const getUserBadges = async (req, res) => {
         // getUserEarnedBadges has already applied the owner's badge privacy
         // rules. Never expose a featured badge independently of that result.
         featuredBadge: badges.length ? userDoc?.featuredBadge || null : null,
+        // Reveals only whether the collection is viewable, never why it is hidden.
+        visibility,
       },
     });
   } catch (error) {

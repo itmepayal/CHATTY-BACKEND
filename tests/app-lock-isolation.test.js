@@ -193,7 +193,14 @@ test("Cross-Platform Device-Specific App Lock & PIN Security Suite", async (t) =
 
   await t.test("4. Locked chats enforcement (423 CHAT_LOCKED) & unlock token remain intact", async () => {
     const bobId = String(bob.user._id || bob.user.id);
-    // Lock conversation with Bob from Web using Web's PIN
+    // Chat Lock uses its own account credential, independent from Web App Lock.
+    const chatPinSetup = await request(env.app)
+      .post("/api/v1/users/lock/setup")
+      .set("Cookie", aliceCookies)
+      .send({ pin: "0314", scope: "chat" });
+    assert.equal(chatPinSetup.status, 200);
+
+    // Lock conversation with Bob
     const patchRes = await request(env.app)
       .patch("/api/v1/users/privacy")
       .set("Cookie", aliceCookies)
@@ -208,12 +215,12 @@ test("Cross-Platform Device-Specific App Lock & PIN Security Suite", async (t) =
       .set("X-Device-Id", webDeviceId);
     assert.equal(blockedMsgs.status, 423);
 
-    // Unlock specific chat with Web's PIN
+    // Unlock the specific chat with the dedicated Chat Lock PIN
     const chatUnlock = await request(env.app)
       .post("/api/v1/users/lock/verify")
       .set("Cookie", aliceCookies)
       .set("X-Device-Id", webDeviceId)
-      .send({ pin: "045678", chatId: bobId, scope: bobId, deviceId: webDeviceId });
+      .send({ pin: "0314", chatId: bobId, scope: bobId, deviceId: webDeviceId });
     assert.equal(chatUnlock.status, 200);
     const unlockToken = chatUnlock.body?.data?.unlockToken;
     assert.ok(unlockToken);

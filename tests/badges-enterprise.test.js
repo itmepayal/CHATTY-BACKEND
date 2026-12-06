@@ -179,23 +179,96 @@ test("Enterprise Super Admin Badge & Achievement Governance Suite", async (t) =>
       { $setOnInsert: { ownerId: bob.user._id, contactId: alice.user._id } },
       { upsert: true },
     );
+    // Charlie starts connected in the shared fixtures; remove Bob's contact
+    // entry so public visibility is verified for a genuine stranger.
+    await Contact.deleteOne({ ownerId: bob.user._id, contactId: charlie.user._id });
 
+    await User.findByIdAndUpdate(bob.user._id, {
+      $set: { badgeVisibility: "public", blockedUsers: [] },
+    });
+    const publicResponse = await request(app)
+      .get(`/api/v1/badges/user/${bob.user._id}`)
+      .set("Authorization", `Bearer ${charlie.accessToken}`)
+      .expect(200);
+    assert.equal(publicResponse.body.data.visibility, "visible");
+    assert.equal(publicResponse.body.data.badges.length, 1);
+
+    await User.collection.updateOne(
+      { _id: bob.user._id },
+      { $unset: { badgeVisibility: "" } },
+    );
+    const missingVisibilityResponse = await request(app)
+      .get(`/api/v1/badges/user/${bob.user._id}`)
+      .set("Authorization", `Bearer ${charlie.accessToken}`)
+      .expect(200);
+    assert.equal(missingVisibilityResponse.body.data.visibility, "visible");
+    assert.equal(missingVisibilityResponse.body.data.badges.length, 1);
+
+    await User.findByIdAndUpdate(bob.user._id, {
+      $set: { badgeVisibility: "private" },
+    });
+    const privateResponse = await request(app)
+      .get(`/api/v1/badges/user/${bob.user._id}`)
+      .set("Authorization", `Bearer ${alice.accessToken}`)
+      .expect(200);
+    assert.equal(privateResponse.body.data.visibility, "hidden");
+    assert.deepEqual(privateResponse.body.data.badges, []);
+    assert.equal(privateResponse.body.data.featuredBadge, null);
+
+    const ownerResponse = await request(app)
+      .get(`/api/v1/badges/user/${bob.user._id}`)
+      .set("Authorization", `Bearer ${bob.accessToken}`)
+      .expect(200);
+    assert.equal(ownerResponse.body.data.visibility, "visible");
+    assert.equal(ownerResponse.body.data.badges.length, 1);
+
+    await User.findByIdAndUpdate(bob.user._id, {
+      $set: { badgeVisibility: "public", blockedUsers: [alice.user._id] },
+    });
+    const blockedByOwnerResponse = await request(app)
+      .get(`/api/v1/badges/user/${bob.user._id}`)
+      .set("Authorization", `Bearer ${alice.accessToken}`)
+      .expect(200);
+    assert.equal(blockedByOwnerResponse.body.data.visibility, "hidden");
+    assert.deepEqual(blockedByOwnerResponse.body.data.badges, []);
+
+    await User.findByIdAndUpdate(bob.user._id, {
+      $set: { blockedUsers: [] },
+    });
+    await User.findByIdAndUpdate(alice.user._id, {
+      $addToSet: { blockedUsers: bob.user._id },
+    });
+    const viewerBlockedOwnerResponse = await request(app)
+      .get(`/api/v1/badges/user/${bob.user._id}`)
+      .set("Authorization", `Bearer ${alice.accessToken}`)
+      .expect(200);
+    assert.equal(viewerBlockedOwnerResponse.body.data.visibility, "hidden");
+    assert.deepEqual(viewerBlockedOwnerResponse.body.data.badges, []);
+    await User.findByIdAndUpdate(alice.user._id, {
+      $pull: { blockedUsers: bob.user._id },
+    });
+
+    await User.findByIdAndUpdate(bob.user._id, {
+      $set: { badgeVisibility: "contacts", blockedUsers: [] },
+    });
     const contactResponse = await request(app)
       .get(`/api/v1/badges/user/${bob.user._id}`)
       .set("Authorization", `Bearer ${alice.accessToken}`)
       .expect(200);
     assert.equal(contactResponse.body.data.badges.length, 1);
+    assert.equal(contactResponse.body.data.visibility, "visible");
     assert.equal(String(contactResponse.body.data.featuredBadge._id), String(badge._id));
 
-    // Test fixtures connect every pair by default; remove the owner's contact
-    // entry so Charlie is a genuine stranger for this privacy assertion.
-    await Contact.deleteOne({ ownerId: bob.user._id, contactId: charlie.user._id });
     const strangerResponse = await request(app)
       .get(`/api/v1/badges/user/${bob.user._id}`)
       .set("Authorization", `Bearer ${charlie.accessToken}`)
       .expect(200);
     assert.deepEqual(strangerResponse.body.data.badges, []);
     assert.equal(strangerResponse.body.data.featuredBadge, null);
+    assert.equal(strangerResponse.body.data.visibility, "hidden");
+    await User.findByIdAndUpdate(bob.user._id, {
+      $set: { badgeVisibility: "public", blockedUsers: [] },
+    });
   });
 
   await t.test("2. Validation, duplicate slug rejection, artwork upload & SVG XSS sanitization", async () => {
@@ -574,5 +647,53 @@ test("Enterprise Super Admin Badge & Achievement Governance Suite", async (t) =>
       .set("Authorization", `Bearer ${superAdminToken}`)
       .expect(200);
     assert.ok(userProfileRes.body.data.summary.activeCount >= 1);
+  });
+
+  await t.test("Contact badge lookup includes legacy awards without revocation metadata", async () => {
+    const badge = await Badge.findOne({ slug: "chat_enthusiast" });
+    const revokedBadge = await Badge.findOne({ slug: "streak_master" });
+    assert.ok(badge);
+    assert.ok(revokedBadge);
+    // Simulate a legitimate pre-revocation UserBadge document. MongoDB does
+    // not apply the Mongoose schema default to raw legacy documents.
+    await UserBadge.collection.insertOne({
+      userId: bob.user._id,
+      badgeId: badge._id,
+      badgeSlug: badge.slug,
+      unlockedAt: new Date(),
+      awardSource: "automatic",
+      isFeatured: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await UserBadge.collection.insertOne({
+      userId: bob.user._id,
+      badgeId: revokedBadge._id,
+      badgeSlug: revokedBadge.slug,
+      unlockedAt: new Date(),
+      awardSource: "automatic",
+      isFeatured: false,
+      isRevoked: true,
+      revokedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const response = await request(app)
+      .get(`/api/v1/badges/user/${bob.user._id}`)
+      .set("Authorization", `Bearer ${alice.accessToken}`)
+      .expect(200);
+    assert.equal(response.body.data.visibility, "visible");
+    assert.ok(response.body.data.badges.some((award) => award.slug === badge.slug));
+    assert.ok(!response.body.data.badges.some((award) => award.slug === revokedBadge.slug));
+    assert.ok(
+      response.body.data.badges.some(
+        (award) =>
+          String(award.badgeId) === String(badge._id) &&
+          award.name === badge.name &&
+          String(award.badge?._id) === String(badge._id),
+      ),
+      "legacy award should be populated with its badge definition",
+    );
   });
 });

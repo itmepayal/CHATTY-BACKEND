@@ -55,12 +55,7 @@ export const isUnlockTokenValid = (
   if (!decoded) return false;
   if (expectedUserId && String(decoded.userId) !== String(expectedUserId))
     return false;
-  if (
-    decoded.scope !== "app" &&
-    expectedScope &&
-    decoded.scope !== expectedScope &&
-    String(decoded.scope) !== String(expectedScope)
-  )
+  if (expectedScope && String(decoded.scope) !== String(expectedScope))
     return false;
   if (
     decoded.lockEpoch !== undefined &&

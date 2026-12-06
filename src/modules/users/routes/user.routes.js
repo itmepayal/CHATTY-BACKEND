@@ -15,6 +15,7 @@ import {
   setupLockPinSchema,
   disableLockPinSchema,
 } from "../validations/user-lock.validation.js";
+import { updateAppearanceBodySchema } from "../../privacy/validations/privacy.validation.js";
 
 const router = express.Router();
 
@@ -63,7 +64,7 @@ router
 router
   .route("/appearance")
   .get(usersController.getAppearance)
-  .patch(settingsLimiter, usersController.updateAppearance);
+  .patch(settingsLimiter, validate(updateAppearanceBodySchema), usersController.updateAppearance);
 router
   .route("/notifications")
   .get(notificationSettingsController.getNotificationSettings)

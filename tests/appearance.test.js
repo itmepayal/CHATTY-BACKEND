@@ -71,9 +71,9 @@ async function runTests() {
       assert.equal(res.body.data.timeFormat, "12h");
     });
 
-    // 3. PATCH /api/v1/users/appearance supports all 35 DaisyUI themes
-    await testCase("PATCH /api/v1/users/appearance supports all 35 DaisyUI themes", async () => {
-      assert.equal(VALID_THEMES.length, 35, `Expected 35 valid themes, found ${VALID_THEMES.length}`);
+    // 3. PATCH /api/v1/users/appearance supports all shared themes, including legacy mobile brand
+    await testCase("PATCH /api/v1/users/appearance supports all shared themes", async () => {
+      assert.equal(VALID_THEMES.length, 36, `Expected 36 valid themes, found ${VALID_THEMES.length}`);
       for (const t of VALID_THEMES) {
         const res = await request(env.app)
           .patch("/api/v1/users/appearance")

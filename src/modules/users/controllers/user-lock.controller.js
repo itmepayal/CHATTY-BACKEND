@@ -64,7 +64,9 @@ export const setupLockPin = asyncHandler(async (req, res) => {
   return new ApiResponse(
     StatusCodes.OK,
     result,
-    "App Lock PIN configured successfully.",
+    result.scope === "chat"
+      ? "Chat Lock PIN configured successfully."
+      : "App Lock PIN configured successfully.",
   ).send(res);
 });
 

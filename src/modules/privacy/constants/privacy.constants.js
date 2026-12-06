@@ -62,6 +62,7 @@ export const CHAT_PREF_FIELDS = Object.freeze([
 ]);
 
 export const VALID_THEMES = Object.freeze([
+  "brand",
   "light",
   "dark",
   "cupcake",
