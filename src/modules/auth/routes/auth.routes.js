@@ -4,6 +4,7 @@ import upload, {
   autoCleanupMulterOnFailure,
 } from "../../../middlewares/multer.middleware.js";
 import authMiddleware from "../../../middlewares/auth.middleware.js";
+import { requireTrustedDevice } from "../../../middlewares/device-trust.middleware.js";
 import twoFactorController from "../controllers/twoFactor.controller.js";
 import sessionController from "../controllers/sessions.controller.js";
 import accountController from "../controllers/account.controller.js";
@@ -13,6 +14,7 @@ import {
   loginRateLimiter,
   registerRateLimiter,
   refreshRateLimiter,
+  sessionLocationLimiter,
 } from "../../../middlewares/rateLimit/index.js";
 import { requireRegistrationEnabled } from "../../../middlewares/feature-flags.middleware.js";
 
@@ -51,11 +53,18 @@ router
   .patch(authMiddleware, authController.updateLoginAlerts);
 router.route("/sessions").get(authMiddleware, sessionController.listSessions);
 router
+  .route("/sessions/location")
+  .post(
+    authMiddleware,
+    sessionLocationLimiter,
+    sessionController.updateCurrentSessionLocation,
+  );
+router
   .route("/sessions/revoke-others")
-  .post(authMiddleware, sessionController.revokeOtherSessions);
+  .post(authMiddleware, requireTrustedDevice, sessionController.revokeOtherSessions);
 router
   .route("/sessions/:sessionId")
-  .delete(authMiddleware, sessionController.revokeSession);
+  .delete(authMiddleware, requireTrustedDevice, sessionController.revokeSession);
 router.route("/2fa/setup").post(authMiddleware, twoFactorController.setup2FA);
 router
   .route("/2fa/enable")

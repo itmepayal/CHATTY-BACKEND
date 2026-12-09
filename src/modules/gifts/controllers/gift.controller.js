@@ -126,6 +126,21 @@ export const getTransactions = async (req, res, next) => {
 };
 
 /**
+ * GET /api/v1/gifts/wallet/transactions/:id
+ * Retrieves a single transaction record owned by the authenticated user.
+ */
+export const getTransactionDetail = async (req, res, next) => {
+  try {
+    const tx = await walletService.getTransactionById(req.user._id, req.params.id);
+    return res
+      .status(StatusCodes.OK)
+      .json(new ApiResponse(StatusCodes.OK, tx, "Transaction fetched."));
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
  * POST /api/v1/gifts/send
  * Processes transactional gift send with atomic coin deduction and message delivery.
  */

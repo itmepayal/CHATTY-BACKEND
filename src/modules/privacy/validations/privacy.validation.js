@@ -13,7 +13,7 @@ export const updatePrivacyBodySchema = z
     typingIndicator: z.boolean().optional(),
     silenceUnknownCallers: z.boolean().optional(),
     appLockEnabled: z.boolean().optional(),
-    appLockTimeout: z.enum(["immediately", "1m", "5m", "15m", "1h"]).optional(),
+    appLockTimeout: z.enum(["immediately", "30s", "1m", "5m", "15m", "1h"]).optional(),
     appLockPinHash: z.string().nullable().optional(),
     lastSeenVisibility: z.enum(VIS).optional(),
     onlineStatusVisibility: z.enum(ONLINE_VIS).optional(),

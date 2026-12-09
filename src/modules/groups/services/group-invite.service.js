@@ -9,6 +9,7 @@ import { MAX_GROUP_MEMBERS } from "../constants/index.js";
 import { joinGroupRoom, emitToUser } from "../helpers/group.socket.helpers.js";
 import { GROUP_SOCKET_EVENTS } from "../constants/group-events.constants.js";
 import { assertGroupGovernanceAllows } from "./group.service.js";
+import { trackActivity } from "../../badges/services/achievement-engine.service.js";
 
 export const createGroupInvite = async (groupId, inviterId, inviteeId) => {
   const gId = String(groupId);
@@ -146,6 +147,10 @@ export const acceptGroupInvite = async (inviteId, userId) => {
         StatusCodes.BAD_REQUEST,
         `Cannot join group: member limit (${effectiveMaxMembers}) reached.`,
       );
+    }
+    trackActivity(userId, "groups_joined", 1, { distinctKey: String(group._id) });
+    if (group.groupType === "public" || group.visibility === "public") {
+      trackActivity(userId, "communities_joined", 1, { distinctKey: String(group._id) });
     }
   }
 

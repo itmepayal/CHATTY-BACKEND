@@ -18,6 +18,7 @@ import {
   computeCallQualityScore,
   getCallRuntimeConfig,
 } from "../constants/call.constants.js";
+import { trackActivity } from "../../badges/services/achievement-engine.service.js";
 
 const lastTelemetrySampleMeta = new Map();
 
@@ -284,7 +285,16 @@ export const finalizeDirectCallRecord = async ({
     { new: true, runValidators: true },
   );
 
-  if (activeUpdate) return activeUpdate;
+  if (activeUpdate) {
+    if (terminalStatus === CALL_STATUS.COMPLETED && answeredAt) {
+      const callKind = type === "video" ? "video_calls_completed" : "voice_calls_completed";
+      for (const uid of new Set([String(callerId), String(receiverId)].filter(Boolean))) {
+        trackActivity(uid, "calls_completed", 1);
+        trackActivity(uid, callKind, 1);
+      }
+    }
+    return activeUpdate;
+  }
 
   const existing = await Call.findOne({ callId: String(callId) });
   if (existing) {
@@ -307,7 +317,16 @@ export const finalizeDirectCallRecord = async ({
         },
         { new: true, runValidators: true },
       );
-      if (retryUpdate) return retryUpdate;
+      if (retryUpdate) {
+        if (terminalStatus === CALL_STATUS.COMPLETED && answeredAt) {
+          const callKind = type === "video" ? "video_calls_completed" : "voice_calls_completed";
+          for (const uid of new Set([String(callerId), String(receiverId)].filter(Boolean))) {
+            trackActivity(uid, "calls_completed", 1);
+            trackActivity(uid, callKind, 1);
+          }
+        }
+        return retryUpdate;
+      }
     }
     return existing;
   }
@@ -541,7 +560,16 @@ export const finalizeGroupCallRecord = async ({
     { new: true, runValidators: true },
   );
 
-  if (activeUpdate) return activeUpdate;
+  if (activeUpdate) {
+    if (terminalStatus === CALL_STATUS.COMPLETED && answeredAt) {
+      const uids = new Set([startedBy, ...participantIds].map((id) => String(id)).filter(Boolean));
+      for (const uid of uids) {
+        trackActivity(uid, "calls_completed", 1);
+        trackActivity(uid, "group_calls_completed", 1);
+      }
+    }
+    return activeUpdate;
+  }
 
   const existing = await GroupCall.findOne({ callId: String(callId) });
   if (existing) return existing;

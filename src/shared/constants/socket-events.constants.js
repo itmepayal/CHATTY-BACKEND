@@ -9,6 +9,7 @@ export const CONTACT_REQUEST_REJECTED = "contact:request:rejected";
 export const CONTACT_REQUEST_CANCELLED = "contact:request:cancelled";
 export const CONTACT_BLOCKED = "contact:blocked";
 export const CONTACT_UNBLOCKED = "contact:unblocked";
+export const CONTACT_RELATIONSHIP_INVALIDATED = "contact:relationship-invalidated";
 
 export const NOTIFICATION_NEW = "notification:new";
 export const NOTIFICATION_READ = "notification:read";

@@ -305,6 +305,113 @@ test("500+ Virtual Gifts Marketplace & Gifting System Test Suite", async (t) => 
     assert.ok(creditRes.body.data.balance >= 5500);
   });
 
+  await t.test("11. Concurrent Idempotency, Atomic Daily Bonus, Transaction Filters, Detail & Real-Time Socket Sync", async () => {
+    const waitEvent = (socket, event, pred = null, ms = 4000) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          socket.off(event, handler);
+          reject(new Error(`Timeout waiting for ${event}`));
+        }, ms);
+        const handler = (data) => {
+          if (pred && !pred(data)) return;
+          clearTimeout(timer);
+          socket.off(event, handler);
+          resolve(data);
+        };
+        socket.on(event, handler);
+      });
+
+    // 11.1 Charlie concurrent daily bonus claim -> only ONE succeeds (100 coins), second returns 429
+    const charlieBefore = (
+      await request(app).get("/api/v1/gifts/wallet/me").set("Cookie", charlie.cookies).expect(200)
+    ).body.data;
+    assert.equal(charlieBefore.currency, "Coins");
+    assert.equal(charlieBefore.rechargeSupported, false);
+    assert.equal(charlieBefore.availableBalance, charlieBefore.balance);
+
+    const [b1, b2] = await Promise.all([
+      request(app).post("/api/v1/gifts/wallet/claim-daily-bonus").set("Cookie", charlie.cookies),
+      request(app).post("/api/v1/gifts/wallet/claim-daily-bonus").set("Cookie", charlie.cookies),
+    ]);
+    assert.deepEqual([b1.status, b2.status].sort(), [200, 429]);
+
+    // 11.2 Concurrent duplicate-tap gift send with same idempotencyKey -> debits ONCE & emits sender+recipient realtime events
+    const targetGift = await Gift.findOne({ isActive: true, coinPrice: { $lte: 100 } }).lean();
+    assert.ok(targetGift);
+
+    const senderWalletBefore = (
+      await request(app).get("/api/v1/gifts/wallet/me").set("Cookie", bob.cookies).expect(200)
+    ).body.data.balance;
+    const recipientWalletBefore = (
+      await request(app).get("/api/v1/gifts/wallet/me").set("Cookie", charlie.cookies).expect(200)
+    ).body.data.balance;
+
+    const senderBalanceEvt = waitEvent(bob.socket, "wallet:balance-updated");
+    const senderTxEvt = waitEvent(bob.socket, "wallet:transaction-created");
+    const senderGiftEvt = waitEvent(bob.socket, "gift:sent");
+    const recipientBalanceEvt = waitEvent(charlie.socket, "wallet:balance-updated");
+    const recipientGiftEvt = waitEvent(charlie.socket, "gift:received");
+
+    const idemKey = `concurrent-gift-${Date.now()}`;
+    const [g1, g2] = await Promise.all([
+      request(app)
+        .post("/api/v1/gifts/send")
+        .set("Cookie", bob.cookies)
+        .send({
+          recipientId: charlieId,
+          giftSlug: targetGift.slug,
+          personalMessage: "Real-time gift test",
+          coinPrice: 1, // ignored; backend uses targetGift.coinPrice
+          idempotencyKey: idemKey,
+        }),
+      request(app)
+        .post("/api/v1/gifts/send")
+        .set("Cookie", bob.cookies)
+        .send({
+          recipientId: charlieId,
+          giftSlug: targetGift.slug,
+          personalMessage: "Real-time gift test",
+          idempotencyKey: idemKey,
+        }),
+    ]);
+
+    assert.deepEqual([g1.status, g2.status].sort(), [200, 201]);
+
+    const [sBal, sTx, sGift, rBal, rGift] = await Promise.all([
+      senderBalanceEvt,
+      senderTxEvt,
+      senderGiftEvt,
+      recipientBalanceEvt,
+      recipientGiftEvt,
+    ]);
+    assert.equal(sBal.balance, senderWalletBefore - targetGift.coinPrice);
+    assert.equal(rBal.balance, recipientWalletBefore + targetGift.coinPrice);
+    assert.equal(sGift.gift.coinPrice, targetGift.coinPrice);
+    assert.equal(rGift.gift.slug, targetGift.slug);
+    assert.ok(sTx.transaction?.reference);
+
+    // 11.3 Filter & single transaction detail ownership check
+    const debitRes = await request(app)
+      .get("/api/v1/gifts/wallet/transactions?type=debits")
+      .set("Cookie", bob.cookies)
+      .expect(200);
+    assert.ok(debitRes.body.data.items.length >= 1);
+    assert.ok(debitRes.body.data.items.every((t) => t.type === "gift_sent"));
+
+    const txId = debitRes.body.data.items[0].id;
+    const detailRes = await request(app)
+      .get(`/api/v1/gifts/wallet/transactions/${txId}`)
+      .set("Cookie", bob.cookies)
+      .expect(200);
+    assert.equal(detailRes.body.data.id, txId);
+
+    // Another user cannot view Bob's transaction
+    await request(app)
+      .get(`/api/v1/gifts/wallet/transactions/${txId}`)
+      .set("Cookie", charlie.cookies)
+      .expect(404);
+  });
+
   t.after(async () => {
     await teardownTestEnvironment();
   });

@@ -1,6 +1,7 @@
 import User from "../../modules/users/models/users.model.js";
 
 export const groupRoom = (groupId) => `group:${groupId}`;
+export const settingsRoom = (userId) => `user:${String(userId)}:settings`;
 
 export const onlineUsers = new Map();
 
@@ -17,6 +18,9 @@ export const DEFAULT_PRIVACY = {
   aboutVisibility: "everyone",
   statusVisibility: "contacts",
   groupAddPermission: "everyone",
+  badgeVisibility: "public",
+  version: 1,
+  updatedAt: null,
   lastSeenExceptions: [],
   profilePhotoExceptions: [],
   aboutExceptions: [],
@@ -41,11 +45,19 @@ export const cleanPrivacy = (p = {}) => {
     // App Lock is strictly device-local and must never sync over Socket.IO across devices.
     appLockEnabled: false,
     appLockTimeout: "immediately",
+    chatLockEnabled: Boolean(p.chatLockEnabled ?? p.chatLockPinHash),
     lastSeenVisibility: p.lastSeenVisibility ?? "everyone",
     profilePhotoVisibility: p.profilePhotoVisibility ?? "everyone",
     aboutVisibility: p.aboutVisibility ?? "everyone",
     statusVisibility: p.statusVisibility ?? "contacts",
     groupAddPermission: p.groupAddPermission ?? "everyone",
+    badgeVisibility: ["public", "contacts", "private"].includes(p.badgeVisibility)
+      ? p.badgeVisibility
+      : "public",
+    version: Number(p.version ?? p.privacyVersion ?? 1) || 1,
+    updatedAt: p.privacyUpdatedAt
+      ? new Date(p.privacyUpdatedAt).toISOString()
+      : p.updatedAt || null,
     lastSeenExceptions: (p.lastSeenExceptions || []).map(String),
     profilePhotoExceptions: (p.profilePhotoExceptions || []).map(String),
     aboutExceptions: (p.aboutExceptions || []).map(String),
@@ -72,7 +84,7 @@ export const loadPrivacy = async (userId) => {
   try {
     const u = await User.findById(userId)
       .select(
-        "showOnlineStatus onlineStatusVisibility readReceipts typingIndicator lastSeenVisibility profilePhotoVisibility aboutVisibility statusVisibility groupAddPermission lastSeenExceptions profilePhotoExceptions aboutExceptions statusExceptions statusIncluded groupAddExceptions silenceUnknownCallers appLockEnabled appLockTimeout lockedChats",
+        "showOnlineStatus onlineStatusVisibility readReceipts typingIndicator lastSeenVisibility profilePhotoVisibility aboutVisibility statusVisibility groupAddPermission lastSeenExceptions profilePhotoExceptions aboutExceptions statusExceptions statusIncluded groupAddExceptions silenceUnknownCallers appLockEnabled appLockTimeout lockedChats badgeVisibility privacyVersion privacyUpdatedAt +chatLockPinHash",
       )
       .lean();
 

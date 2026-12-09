@@ -9,11 +9,12 @@ import ApiError from "../../../shared/errors/api-error.js";
 import formatUser from "../utils/format-user.js";
 import { RULES } from "../utils/profile-rules.js";
 import { EDITABLE_FIELDS } from "../../privacy/constants/privacy.constants.js";
-import { io } from "../../../infrastructure/socket/socket.js";
+import { emitProfileUpdatedToAuthorized } from "../../../infrastructure/socket/socket.js";
 import { isValidObjectId } from "../../../shared/utils/object-id.util.js";
+import { evaluateProfileCompletion } from "../../badges/services/achievement-engine.service.js";
 
 const emitProfileUpdated = (userId) => {
-  io.emit("user:profile-updated", { userId: String(userId) });
+  void emitProfileUpdatedToAuthorized(userId);
 };
 
 export const updateProfileData = async (userId, body) => {
@@ -98,6 +99,7 @@ export const updateProfileData = async (userId, body) => {
   }
 
   emitProfileUpdated(userId);
+  evaluateProfileCompletion(userId);
   return { user: formatUser(updatedUser) };
 };
 
@@ -137,6 +139,7 @@ export const updateUserAvatar = async (userId, file) => {
   }
 
   emitProfileUpdated(userId);
+  evaluateProfileCompletion(userId);
   return { user: formatUser(updatedUser) };
 };
 
@@ -157,6 +160,7 @@ export const deleteUserAvatar = async (userId) => {
   );
 
   emitProfileUpdated(userId);
+  evaluateProfileCompletion(userId);
   return { user: formatUser(updatedUser) };
 };
 

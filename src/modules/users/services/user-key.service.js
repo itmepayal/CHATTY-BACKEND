@@ -9,6 +9,7 @@ import * as deviceKeyRepository from "../../e2ee/repositories/device-key.reposit
 import * as groupKeyRepository from "../../groups/repositories/group-key.repository.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { isValidObjectId } from "../../../shared/utils/object-id.util.js";
+import { isBlocked } from "../../privacy/services/block.service.js";
 
 export const savePublicKey = async (userId, body) => {
   const pk = body?.publicKey;
@@ -146,9 +147,18 @@ export const savePublicKey = async (userId, body) => {
   };
 };
 
-export const fetchUserPublicKey = async (targetId) => {
+export const fetchUserPublicKey = async (targetId, viewerId = null) => {
   if (!isValidObjectId(targetId))
     throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid user ID.");
+
+  if (viewerId && String(viewerId) !== String(targetId)) {
+    if (await isBlocked(viewerId, targetId)) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        "Cannot access encryption key for this user.",
+      );
+    }
+  }
 
   const user = await userKeyRepository.findPublicKeyByUserId(targetId);
   if (!user) throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");

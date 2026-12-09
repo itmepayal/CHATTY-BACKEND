@@ -66,7 +66,7 @@ const TransactionSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["completed", "failed", "pending"],
+      enum: ["completed", "failed", "pending", "refunded"],
       default: "completed",
       index: true,
     },
@@ -87,6 +87,7 @@ const TransactionSchema = new mongoose.Schema(
 );
 
 TransactionSchema.index({ userId: 1, createdAt: -1 });
+TransactionSchema.index({ userId: 1, idempotencyKey: 1 });
 
 const Transaction =
   mongoose.models.Transaction || mongoose.model("Transaction", TransactionSchema);

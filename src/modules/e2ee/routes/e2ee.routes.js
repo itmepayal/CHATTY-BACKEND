@@ -1,5 +1,6 @@
 import express from "express";
 import authMiddleware from "../../../middlewares/auth.middleware.js";
+import { requireTrustedDevice } from "../../../middlewares/device-trust.middleware.js";
 import { validate } from "../../../middlewares/validation/validate.middleware.js";
 import {
   e2eeRegisterLimiter,
@@ -29,6 +30,8 @@ import {
   linkSessionIdParamSchema,
   linkingPinParamSchema,
   rotateDeviceSchema,
+  beginRecoverySchema,
+  completeRecoverySchema,
 } from "../validations/e2ee.validation.js";
 
 const router = express.Router();
@@ -54,15 +57,31 @@ router.post(
   e2eeController.verifyPublicKey,
 );
 
-// Encrypted backup operations
+// Encrypted backup operations (trusted devices only)
 router
   .route("/backup")
-  .get(e2eeBackupLimiter, e2eeController.getBackup)
+  .get(requireTrustedDevice, e2eeBackupLimiter, e2eeController.getBackup)
   .put(
+    requireTrustedDevice,
     e2eeBackupLimiter,
     validate(updateBackupSchema, "body"),
     e2eeController.updateBackup,
   );
+
+// Explicit lost-device recovery flow (rate-limited + cryptographic Proof-of-Possession)
+router.post(
+  "/recovery/begin",
+  e2eeBackupLimiter,
+  validate(beginRecoverySchema, "body"),
+  e2eeController.beginRecovery,
+);
+
+router.post(
+  "/recovery/complete",
+  e2eeBackupLimiter,
+  validate(completeRecoverySchema, "body"),
+  e2eeController.completeRecovery,
+);
 
 // Key reset
 router.post(
@@ -72,16 +91,18 @@ router.post(
   e2eeController.resetKeys,
 );
 
-// Public key lookup
+// Public key lookup (trusted devices only)
 router.get(
   "/public-key/:id",
+  requireTrustedDevice,
   validate(targetUserParamSchema, "params"),
   e2eeController.getPublicKey,
 );
 
-// Batch public keys lookup
+// Batch public keys lookup (trusted devices only)
 router.post(
   "/public-keys",
+  requireTrustedDevice,
   e2eePublicKeysLimiter,
   validate(batchPublicKeysSchema, "body"),
   e2eeController.getPublicKeysBatch,
@@ -99,6 +120,7 @@ router
 
 router.post(
   "/devices/heartbeat",
+  requireTrustedDevice,
   validate(deviceIdParamSchema, "body"),
   e2eeController.heartbeatDevice,
 );
@@ -106,17 +128,20 @@ router.post(
 router
   .route("/devices/:deviceId")
   .patch(
+    requireTrustedDevice,
     validate(deviceIdParamSchema, "params"),
     validate(renameDeviceSchema, "body"),
     e2eeController.renameDevice,
   )
   .delete(
+    requireTrustedDevice,
     validate(deviceIdParamSchema, "params"),
     e2eeController.revokeDevice,
   );
 
 router.post(
   "/devices/rotate",
+  requireTrustedDevice,
   e2eeDeviceRotateLimiter,
   validate(rotateDeviceSchema, "body"),
   e2eeController.rotateDeviceKey,
@@ -124,6 +149,7 @@ router.post(
 
 router.post(
   "/devices/public-keys",
+  requireTrustedDevice,
   e2eePublicKeysLimiter,
   validate(batchDevicePublicKeysSchema, "body"),
   e2eeController.getDevicesPublicKeys,
@@ -145,6 +171,7 @@ router.get(
 
 router.get(
   "/devices/link/pin/:linkingPin",
+  requireTrustedDevice,
   e2eeLinkPinLookupLimiter,
   validate(linkingPinParamSchema, "params"),
   e2eeController.lookupPendingLinkSession,
@@ -152,6 +179,7 @@ router.get(
 
 router.post(
   "/devices/link/approve",
+  requireTrustedDevice,
   e2eeLinkApproveLimiter,
   validate(approveDeviceLinkSchema, "body"),
   e2eeController.approveDeviceLink,
@@ -164,6 +192,6 @@ router.delete(
 );
 
 // RFC 9420 MLS (mls-v3) Relay & KeyPackage Management
-router.use("/mls", mlsRoutes);
+router.use("/mls", requireTrustedDevice, mlsRoutes);
 
 export default router;

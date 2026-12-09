@@ -43,6 +43,7 @@ export const register = async ({
   userAgent,
   ip,
   clientDevice = null,
+  deviceId = null,
 }) => {
   const platformSettings = await getPlatformSettings({
     fresh: true,
@@ -107,6 +108,7 @@ export const register = async ({
       userAgent,
       ip,
       clientDevice,
+      deviceId,
     });
     emitAdminEvent("admin:users", "admin:user:registered", {
       userId: String(user._id),
@@ -134,6 +136,8 @@ export const register = async ({
     user,
     accessToken: sessionResult.accessToken,
     refreshToken: sessionResult.refreshToken,
+    deviceTrustStatus: sessionResult.deviceTrustStatus,
+    deviceId: sessionResult.deviceId,
   };
 };
 
@@ -143,6 +147,7 @@ export const login = async ({
   userAgent,
   ip,
   clientDevice = null,
+  deviceId = null,
 }) => {
   const normalisedEmail = normalizeEmail(email);
   validateLoginInput({ email: normalisedEmail, password });
@@ -209,10 +214,11 @@ export const login = async ({
       };
     }
 
-    const { accessToken, refreshToken } = await createLoginSession(user, {
+    const sessionRes = await createLoginSession(user, {
       userAgent,
       ip,
       clientDevice,
+      deviceId,
       adminAuthorizationVersion: user.adminAuthorizationVersion ?? 0,
     });
     await user
@@ -221,8 +227,10 @@ export const login = async ({
     return {
       twoFactorRequired: false,
       user,
-      accessToken,
-      refreshToken,
+      accessToken: sessionRes.accessToken,
+      refreshToken: sessionRes.refreshToken,
+      deviceTrustStatus: sessionRes.deviceTrustStatus,
+      deviceId: sessionRes.deviceId,
       accountType: "admin",
     };
   }
@@ -236,10 +244,11 @@ export const login = async ({
     };
   }
 
-  const { accessToken, refreshToken } = await createLoginSession(user, {
+  const sessionRes = await createLoginSession(user, {
     userAgent,
     ip,
     clientDevice,
+    deviceId,
   });
 
   await user.updateOne({ $set: { lastLoginAt: new Date() } }).catch(() => {});
@@ -247,8 +256,10 @@ export const login = async ({
   return {
     twoFactorRequired: false,
     user,
-    accessToken,
-    refreshToken,
+    accessToken: sessionRes.accessToken,
+    refreshToken: sessionRes.refreshToken,
+    deviceTrustStatus: sessionRes.deviceTrustStatus,
+    deviceId: sessionRes.deviceId,
   };
 };
 

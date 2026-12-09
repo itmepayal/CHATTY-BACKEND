@@ -2,6 +2,7 @@ import express from "express";
 
 import messageController from "../controllers/messages.controller.js";
 import authMiddleware from "../../../middlewares/auth.middleware.js";
+import { requireTrustedDevice } from "../../../middlewares/device-trust.middleware.js";
 import requireChatUnlocked from "../../../middlewares/chat-lock.middleware.js";
 
 import upload, {
@@ -20,7 +21,7 @@ import {
 
 const router = express.Router();
 
-router.use(authMiddleware);
+router.use(authMiddleware, requireTrustedDevice);
 
 router.get("/", messageController.getUsersForSidebar);
 

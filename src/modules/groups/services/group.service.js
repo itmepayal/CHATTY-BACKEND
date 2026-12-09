@@ -784,37 +784,63 @@ export const broadcastGroupMessage = async (group, message, senderId) => {
             : `${sender?.fullName || "Someone"}: ${preview}`;
       }
 
-      notificationService
-        .dispatchNotification({
-          recipientId: id,
-          senderId: sId,
-          category: "group",
-          type: groupNotifType,
-          title: groupNotifTitle,
-          body: groupNotifBody,
-          data: {
-            groupId: String(group._id),
-            messageId: String(message._id),
+      if (isMemberLocked) {
+        notificationService
+          .dispatchNotification({
+            recipientId: id,
             senderId: sId,
-            senderName: sender?.fullName || "Someone",
-            groupName: group.name,
-            mentionType: isMentionAll
-              ? "all"
+            category: "group",
+            type: "group_message_received",
+            title: "Locked Group",
+            body: "You received a new message.",
+            data: {
+              groupId: String(group._id),
+              messageId: String(message._id),
+              isLocked: true,
+              timestamp: message.createdAt || new Date(),
+            },
+            dedupKey: isMentionAll
+              ? `group_mention_all:${message._id}:${id}`
               : isMentioned
-                ? "user"
-                : undefined,
-            mentionedUserId: isMentioned ? id : undefined,
-            timestamp: message.createdAt || new Date(),
-          },
-          dedupKey: isMentionAll
-            ? `group_mention_all:${message._id}:${id}`
-            : isMentioned
-              ? `group_mention:${message._id}:${id}`
-              : null,
-        })
-        .catch((err) => {
-          console.warn("[group.service] group info notification error:", err?.message || err);
-        });
+                ? `group_mention:${message._id}:${id}`
+                : null,
+          })
+          .catch((err) => {
+            console.warn("[group.service] group info notification error:", err?.message || err);
+          });
+      } else {
+        notificationService
+          .dispatchNotification({
+            recipientId: id,
+            senderId: sId,
+            category: "group",
+            type: groupNotifType,
+            title: groupNotifTitle,
+            body: groupNotifBody,
+            data: {
+              groupId: String(group._id),
+              messageId: String(message._id),
+              senderId: sId,
+              senderName: sender?.fullName || "Someone",
+              groupName: group.name,
+              mentionType: isMentionAll
+                ? "all"
+                : isMentioned
+                  ? "user"
+                  : undefined,
+              mentionedUserId: isMentioned ? id : undefined,
+              timestamp: message.createdAt || new Date(),
+            },
+            dedupKey: isMentionAll
+              ? `group_mention_all:${message._id}:${id}`
+              : isMentioned
+                ? `group_mention:${message._id}:${id}`
+                : null,
+          })
+          .catch((err) => {
+            console.warn("[group.service] group info notification error:", err?.message || err);
+          });
+      }
     }
   }
 

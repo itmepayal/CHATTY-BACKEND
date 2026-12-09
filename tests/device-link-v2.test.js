@@ -21,6 +21,49 @@ const dec = new TextDecoder();
 
 const bufToB64 = (buf) => Buffer.from(buf).toString("base64");
 const b64ToBuf = (b64) => new Uint8Array(Buffer.from(b64, "base64"));
+const bufToB64Url = (buf) => Buffer.from(buf).toString("base64url");
+const b64UrlToBuf = (b64u) => new Uint8Array(Buffer.from(b64u, "base64url"));
+
+async function computeWebCryptoPopMac({
+  privateKey,
+  serverEphemeralPublicKey,
+  nonce,
+  userId,
+  deviceId,
+  sessionId = "",
+  challengeId,
+  purpose = "device_verify",
+  requestId = "",
+}) {
+  const peerPub = await subtle.importKey(
+    "jwk",
+    serverEphemeralPublicKey,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    [],
+  );
+  const bits = await subtle.deriveBits(
+    { name: "ECDH", public: peerPub },
+    privateKey,
+    256,
+  );
+  const hkdfKey = await subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
+  const hmacKey = await subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: b64UrlToBuf(nonce),
+      info: enc.encode("chatty-device-pop-v1"),
+    },
+    hkdfKey,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
+    false,
+    ["sign"],
+  );
+  const canonical = `chatty:device-pop:v1|${purpose}|${String(userId)}|${String(deviceId)}|${String(challengeId)}|${String(requestId || "")}`;
+  const sig = await subtle.sign("HMAC", hmacKey, enc.encode(canonical));
+  return bufToB64Url(sig);
+}
 
 async function loginFreshSession(app, port, email, deviceId) {
   const res = await request(app)
@@ -431,8 +474,7 @@ test("Passwordless Device Linking & Approval Flow (v2)", async (t) => {
       assert.equal(decryptedData.privateJwk.d, accountPrivJwk.d);
       assert.equal(decryptedData.recoveryKey, "TEST-RECOVERY-KEY");
 
-      // Register new device as trusted
-      await request(app)
+      const reqRes = await request(app)
         .post("/api/v1/e2ee/devices")
         .set("Cookie", newSession.cookies)
         .set("x-device-id", newDeviceId)
@@ -441,8 +483,57 @@ test("Passwordless Device Linking & Approval Flow (v2)", async (t) => {
           publicKey: accountPubJwk,
           deviceName: "Chrome on Linux",
           platform: "web",
+        });
+      // Direct self-registration without link completion must be rejected (403)
+      assert.equal(reqRes.status, 403);
+
+      // Issue PoP challenge & complete link verification with decrypted account private key
+      const decPrivCrypto = await subtle.importKey(
+        "jwk",
+        decryptedData.privateJwk,
+        { name: "ECDH", namedCurve: "P-256" },
+        false,
+        ["deriveBits"],
+      );
+      const chRes = await request(app)
+        .post("/api/v1/devices/challenge")
+        .set("Cookie", newSession.cookies)
+        .set("x-device-id", newDeviceId)
+        .send({
+          deviceId: newDeviceId,
+          purpose: "link_complete",
+          requestId: secondId,
         })
-        .expect(201);
+        .expect(200);
+
+      const proofMac = await computeWebCryptoPopMac({
+        privateKey: decPrivCrypto,
+        serverEphemeralPublicKey: chRes.body.data.serverEphemeralPublicKey,
+        nonce: chRes.body.data.nonce,
+        userId: aliceId,
+        deviceId: newDeviceId,
+        challengeId: chRes.body.data.challengeId,
+        purpose: "link_complete",
+        requestId: secondId,
+      });
+
+      const compRes = await request(app)
+        .post(`/api/v1/devices/link-request/${secondId}/complete`)
+        .set("Cookie", newSession.cookies)
+        .set("x-device-id", newDeviceId)
+        .send({
+          deviceId: newDeviceId,
+          challengeId: chRes.body.data.challengeId,
+          proofMac,
+          challengeNonce: fetchRes.body?.data?.challengeNonce,
+          publicKey: accountPubJwk,
+          deviceName: "Chrome on Linux",
+          platform: "web",
+        })
+        .expect(200);
+
+      assert.equal(compRes.body?.data?.verified, true);
+      assert.equal(compRes.body?.data?.trustStatus, "verified");
 
       newSession.socket.disconnect();
     },
@@ -563,27 +654,112 @@ test("Passwordless Device Linking & Approval Flow (v2)", async (t) => {
   });
 
   await t.test("4. DELETE /devices/:id revokes device and its login session", async () => {
+    const devId = "removable-device-5";
     const devSession = await loginFreshSession(
       app,
       env.port,
       "alice@test.com",
-      "removable-device-5",
+      devId,
     );
 
-    await request(app)
-      .post("/api/v1/e2ee/devices")
+    const devPair = await subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      ["deriveBits"],
+    );
+    const devPub = await subtle.exportKey("jwk", devPair.publicKey);
+    const reqRes = await request(app)
+      .post("/api/v1/devices/link-request")
       .set("Cookie", devSession.cookies)
-      .set("x-device-id", "removable-device-5")
+      .set("x-device-id", devId)
       .send({
-        deviceId: "removable-device-5",
-        publicKey: accountPubJwk,
+        deviceId: devId,
+        newDevicePublicKey: devPub,
         deviceName: "Work Laptop",
         platform: "web",
       })
       .expect(201);
 
+    const reqId = reqRes.body.data.requestId;
+
+    // Trusted Device A encrypts & approves Work Laptop
+    const ephPair = await subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits"],
+    );
+    const ephPub = await subtle.exportKey("jwk", ephPair.publicKey);
+    const targetPub = await subtle.importKey("jwk", devPub, { name: "ECDH", namedCurve: "P-256" }, false, []);
+    const bits = await subtle.deriveBits({ name: "ECDH", public: targetPub }, ephPair.privateKey, 256);
+    const hkdfKey = await subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
+    const aesKey = await subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: enc.encode("chatty-device-link-v2") },
+      hkdfKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt"],
+    );
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const ct = await subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: enc.encode(`chatty:link:v2|user=${aliceId}`) },
+      aesKey,
+      enc.encode(JSON.stringify({ privateJwk: accountPrivJwk, recoveryKey: "K", keyVersion: 1, history: [] })),
+    );
+    await request(app)
+      .post(`/api/v1/devices/link-request/${reqId}/approve`)
+      .set("Cookie", trustedSession.cookies)
+      .set("x-device-id", trustedDeviceId)
+      .send({
+        approverDeviceId: trustedDeviceId,
+        encryptedPayload: {
+          linkVersion: 2,
+          ephemeralPublicKey: { kty: "EC", crv: "P-256", x: ephPub.x, y: ephPub.y },
+          iv: bufToB64(iv),
+          ciphertext: bufToB64(ct),
+        },
+      })
+      .expect(200);
+
+    const statusRes = await request(app)
+      .get(`/api/v1/devices/link-request/${reqId}`)
+      .set("Cookie", devSession.cookies)
+      .set("x-device-id", devId)
+      .expect(200);
+
+    const acctPriv = await subtle.importKey("jwk", accountPrivJwk, { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+    const chRes = await request(app)
+      .post("/api/v1/devices/challenge")
+      .set("Cookie", devSession.cookies)
+      .set("x-device-id", devId)
+      .send({ deviceId: devId, purpose: "link_complete", requestId: reqId })
+      .expect(200);
+    const proofMac = await computeWebCryptoPopMac({
+      privateKey: acctPriv,
+      serverEphemeralPublicKey: chRes.body.data.serverEphemeralPublicKey,
+      nonce: chRes.body.data.nonce,
+      userId: aliceId,
+      deviceId: devId,
+      challengeId: chRes.body.data.challengeId,
+      purpose: "link_complete",
+      requestId: reqId,
+    });
+    await request(app)
+      .post(`/api/v1/devices/link-request/${reqId}/complete`)
+      .set("Cookie", devSession.cookies)
+      .set("x-device-id", devId)
+      .send({
+        deviceId: devId,
+        challengeId: chRes.body.data.challengeId,
+        proofMac,
+        challengeNonce: statusRes.body.data.challengeNonce,
+        publicKey: accountPubJwk,
+        deviceName: "Work Laptop",
+        platform: "web",
+      })
+      .expect(200);
+
     const delRes = await request(app)
-      .delete("/api/v1/devices/removable-device-5")
+      .delete(`/api/v1/devices/${devId}`)
       .set("Cookie", trustedSession.cookies)
       .set("x-device-id", trustedDeviceId)
       .expect(200);

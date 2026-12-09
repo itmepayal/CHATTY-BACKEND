@@ -7,6 +7,7 @@ import { StatusCodes } from "http-status-codes";
 import * as userRepository from "../../users/repositories/user.repository.js";
 import * as contactRepository from "../../contacts/repositories/contact.repository.js";
 import ApiError from "../../../shared/errors/api-error.js";
+import { isBlocked } from "./block.service.js";
 import {
   isUserOnline,
   getPrivacy,
@@ -47,21 +48,10 @@ const sanitizePrivateKeys = (obj) => {
 
 /**
  * Checks if User A and User B have blocked each other in either direction.
+ * Delegates to centralized block.service.js.
  */
-export const isBlockedEitherWay = async (a, b) => {
-  if (!a || !b) return false;
-  const aStr = String(a);
-  const bStr = String(b);
-  if (aStr === bStr) return false;
-
-  const found = await userRepository.exists({
-    $or: [
-      { _id: a, blockedUsers: b },
-      { _id: b, blockedUsers: a },
-    ],
-  });
-  return Boolean(found);
-};
+export const isBlockedEitherWay = async (a, b) => isBlocked(a, b);
+export { isBlocked };
 
 /**
  * Checks if ownerId has contactId in their contacts list.
@@ -532,6 +522,7 @@ export const getFilteredUserProfile = async (viewerId, targetUserId) => {
       avatar: null,
       bio: "",
       customStatus: "",
+      featuredBadge: null,
       lastSeen: null,
       showOnlineStatus: false,
       readReceipts: false,
@@ -545,6 +536,7 @@ export const getFilteredUserProfile = async (viewerId, targetUserId) => {
       isLastSeenRestricted: true,
       isOnlineRestricted: true,
       canAddToGroup: false,
+      canAddContact: false,
     };
   }
 
@@ -649,13 +641,22 @@ export const sanitizeUserForViewer = async (user, viewerId) => {
     obj.bio = "";
     obj.about = "";
     obj.customStatus = "";
+    obj.location = "";
+    obj.website = "";
+    obj.featuredBadge = null;
     delete obj.lastSeen;
+    delete obj.phone;
+    delete obj.email;
+    delete obj.dob;
+    delete obj.gender;
+    delete obj.timezone;
     obj.showOnlineStatus = false;
     obj.isPhotoRestricted = true;
     obj.isLastSeenRestricted = true;
     obj.isOnlineRestricted = true;
     obj.isAboutRestricted = true;
     obj.canAddToGroup = false;
+    obj.canAddContact = false;
     return sanitizePrivateKeys(obj);
   }
 
@@ -795,13 +796,22 @@ export const sanitizeUsersForViewer = async (users, viewerId) => {
       obj.bio = "";
       obj.about = "";
       obj.customStatus = "";
+      obj.location = "";
+      obj.website = "";
+      obj.featuredBadge = null;
       delete obj.lastSeen;
+      delete obj.phone;
+      delete obj.email;
+      delete obj.dob;
+      delete obj.gender;
+      delete obj.timezone;
       obj.showOnlineStatus = false;
       obj.isPhotoRestricted = true;
       obj.isLastSeenRestricted = true;
       obj.isOnlineRestricted = true;
       obj.isAboutRestricted = true;
       obj.canAddToGroup = false;
+      obj.canAddContact = false;
       return sanitizePrivateKeys(obj);
     }
 

@@ -30,7 +30,7 @@ export const enable2FA = asyncHandler(async (req, res) => {
 });
 
 export const verifyLogin2FA = asyncHandler(async (req, res) => {
-  const { user, accessToken, refreshToken } =
+  const { user, accessToken, refreshToken, deviceTrustStatus, deviceId } =
     await twoFactorService.verifyLogin2FA({
       challengeToken: req.body.challengeToken,
       code: req.body.code,
@@ -38,6 +38,11 @@ export const verifyLogin2FA = asyncHandler(async (req, res) => {
       userAgent: req.headers["user-agent"],
       ip: getIp(req),
       clientDevice: req.body?.device ?? null,
+      deviceId:
+        req.headers?.["x-device-id"] ||
+        req.body?.device?.deviceId ||
+        req.body?.deviceId ||
+        null,
     });
 
   setAuthCookies(res, accessToken, refreshToken);
@@ -47,7 +52,15 @@ export const verifyLogin2FA = asyncHandler(async (req, res) => {
     buildAuthUserPayload(
       user,
       { accessToken, refreshToken },
-      { twoFactorEnabled: true, loginAlerts: user.loginAlerts },
+      {
+        twoFactorEnabled: true,
+        loginAlerts: user.loginAlerts,
+        deviceTrust: {
+          deviceId: deviceId || null,
+          status: deviceTrustStatus || "verified",
+          requiresVerification: deviceTrustStatus === "pending_verification",
+        },
+      },
     ),
     "Two-factor verification successful.",
   ).send(res);

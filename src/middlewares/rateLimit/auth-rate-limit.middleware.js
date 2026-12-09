@@ -1,10 +1,20 @@
-import { createRateLimiter } from "./rate-limit.factory.js";
+import {
+  createRateLimiter,
+  defaultUserKeyGenerator,
+} from "./rate-limit.factory.js";
 import { RATE_LIMIT_CONFIG } from "../../shared/constants/rate-limit.constants.js";
 
 export const strictLimiter = createRateLimiter({
   windowMs: RATE_LIMIT_CONFIG.AUTH_STRICT.windowMs,
   max: RATE_LIMIT_CONFIG.AUTH_STRICT.max,
   message: RATE_LIMIT_CONFIG.AUTH_STRICT.message,
+});
+
+export const sessionLocationLimiter = createRateLimiter({
+  windowMs: 24 * 60 * 60 * 1000,
+  max: 12,
+  keyGenerator: defaultUserKeyGenerator,
+  message: "Location updates are temporarily limited. Please try again later.",
 });
 
 export const twoFaLimiter = createRateLimiter({

@@ -2,9 +2,12 @@ import { StatusCodes } from "http-status-codes";
 import asyncHandler from "../../../middlewares/asyncHandler.middleware.js";
 import * as achievementService from "../services/achievement-engine.service.js";
 import * as badgeAdminService from "../services/badge-admin.service.js";
+import { enrichBadgePayload } from "../data/achievement-rules.data.js";
 import Badge, { BADGE_STATUSES } from "../models/badge.model.js";
 import User from "../../users/models/users.model.js";
 import { isValidObjectId } from "../../../shared/utils/object-id.util.js";
+import { io, refreshPrivacy } from "../../../infrastructure/socket/socket.js";
+import { settingsRoom } from "../../../infrastructure/socket/socket-state.js";
 
 // ==========================================
 // Public / Authenticated User Endpoints
@@ -12,20 +15,65 @@ import { isValidObjectId } from "../../../shared/utils/object-id.util.js";
 
 export const getBadgesCatalog = async (req, res) => {
   try {
-    const badges = await Badge.find({
+    await achievementService.ensureBadgesSeededOnce();
+
+    const filter = {
       isActive: true,
       isDeleted: { $ne: true },
       visibility: { $ne: "hidden" },
       $or: [{ status: BADGE_STATUSES.ACTIVE }, { status: { $exists: false } }],
-    })
-      .sort({ order: 1 })
-      .lean();
+    };
+
+    const { category, rarity, search, page, limit } = req.query || {};
+    if (category && category !== "all") {
+      filter.category = String(category).toLowerCase();
+    }
+    if (rarity && rarity !== "all") {
+      filter.rarity = String(rarity).toLowerCase();
+    }
+    if (search && String(search).trim()) {
+      const escaped = String(search)
+        .trim()
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const regex = new RegExp(escaped, "i");
+      filter.$and = [{ $or: [{ name: regex }, { description: regex }, { category: regex }] }];
+    }
+
+    const total = await Badge.countDocuments(filter);
+    let query = Badge.find(filter).sort({ order: 1, createdAt: 1 });
+
+    const pageNum = Number(page);
+    const limitNum = Number(limit);
+    const isPaginated =
+      Number.isInteger(pageNum) &&
+      pageNum >= 1 &&
+      Number.isInteger(limitNum) &&
+      limitNum >= 1;
+
+    if (isPaginated) {
+      const safeLimit = Math.min(200, limitNum);
+      query = query.skip((pageNum - 1) * safeLimit).limit(safeLimit);
+    }
+
+    const rawBadges = await query.lean();
+    const badges = rawBadges.map((b) => enrichBadgePayload(b));
     const categories = [...new Set(badges.map((b) => b.category))];
     return res.status(StatusCodes.OK).json({
       success: true,
       data: {
         badges,
         categories,
+        total,
+        ...(isPaginated
+          ? {
+              pagination: {
+                page: pageNum,
+                limit: Math.min(200, limitNum),
+                total,
+                totalPages: Math.max(1, Math.ceil(total / Math.min(200, limitNum))),
+              },
+            }
+          : {}),
       },
     });
   } catch (error) {
@@ -38,6 +86,7 @@ export const getBadgesCatalog = async (req, res) => {
 
 export const getBadgeDetails = async (req, res) => {
   try {
+    await achievementService.ensureBadgesSeededOnce();
     const { badgeId } = req.params;
     const badge = await Badge.findOne({
       $or: [
@@ -54,7 +103,11 @@ export const getBadgeDetails = async (req, res) => {
         .json({ success: false, message: "Badge not found" });
     }
 
-    return res.status(StatusCodes.OK).json({ success: true, data: badge });
+    const enriched = await achievementService.getBadgeDetailForViewer(
+      badge,
+      req.user?._id || null,
+    );
+    return res.status(StatusCodes.OK).json({ success: true, data: enriched });
   } catch (error) {
     return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
       success: false,
@@ -65,6 +118,9 @@ export const getBadgeDetails = async (req, res) => {
 
 export const getMyAchievements = async (req, res) => {
   try {
+    await achievementService.reconcileUserAchievements(req.user._id, {
+      force: req.query?.reconcile === "true",
+    });
     const data = await achievementService.getUserAchievements(req.user._id);
     return res.status(StatusCodes.OK).json({ success: true, data });
   } catch (error) {
@@ -75,17 +131,39 @@ export const getMyAchievements = async (req, res) => {
   }
 };
 
+export const reconcileMyAchievements = async (req, res) => {
+  try {
+    await achievementService.reconcileUserAchievements(req.user._id, { force: true });
+    const data = await achievementService.getUserAchievements(req.user._id);
+    return res.status(StatusCodes.OK).json({
+      success: true,
+      message: "Achievements reconciled.",
+      data,
+    });
+  } catch (error) {
+    return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
+      success: false,
+      message: error?.message || "Failed to reconcile achievements",
+    });
+  }
+};
+
 export const getMyBadges = async (req, res) => {
   try {
+    await achievementService.ensureBadgesSeededOnce();
     const [badges, userDoc] = await Promise.all([
       achievementService.getUserEarnedBadges(req.user._id, req.user._id),
       User.findById(req.user._id).populate("featuredBadge").lean(),
     ]);
+    const featuredBadge =
+      userDoc?.featuredBadge && !userDoc.featuredBadge.isDeleted
+        ? enrichBadgePayload(userDoc.featuredBadge)
+        : null;
     return res.status(StatusCodes.OK).json({
       success: true,
       data: {
         badges,
-        featuredBadge: userDoc?.featuredBadge || null,
+        featuredBadge,
         badgeVisibility: userDoc?.badgeVisibility || "public",
       },
     });
@@ -105,18 +183,22 @@ export const getUserBadges = async (req, res) => {
         .status(StatusCodes.BAD_REQUEST)
         .json({ success: false, message: "Invalid userId." });
     }
-    const [badgeResult, userDoc] = await Promise.all([
-      achievementService.getUserEarnedBadgeResult(userId, req.user?._id),
-      User.findById(userId).populate("featuredBadge").lean(),
-    ]);
-    const { badges, visibility } = badgeResult;
+    const { badges, visibility } = await achievementService.getUserEarnedBadgeResult(
+      userId,
+      req.user?._id,
+    );
+    const rawFeatured = badges.length
+      ? (await User.findById(userId).populate("featuredBadge").lean())?.featuredBadge || null
+      : null;
+    const featuredBadge =
+      rawFeatured && !rawFeatured.isDeleted ? enrichBadgePayload(rawFeatured) : null;
     return res.status(StatusCodes.OK).json({
       success: true,
       data: {
         badges,
         // getUserEarnedBadges has already applied the owner's badge privacy
         // rules. Never expose a featured badge independently of that result.
-        featuredBadge: badges.length ? userDoc?.featuredBadge || null : null,
+        featuredBadge,
         // Reveals only whether the collection is viewable, never why it is hidden.
         visibility,
       },
@@ -157,12 +239,30 @@ export const updateBadgeVisibility = async (req, res) => {
       });
     }
 
-    await User.findByIdAndUpdate(req.user._id, { badgeVisibility: visibility });
+    const now = new Date();
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      {
+        $set: { badgeVisibility: visibility, privacyUpdatedAt: now },
+        $inc: { privacyVersion: 1 },
+      },
+      { new: true },
+    )
+      .select("badgeVisibility privacyVersion privacyUpdatedAt")
+      .lean();
+
+    const uidStr = String(req.user._id);
+    const version = Number(updatedUser?.privacyVersion || 1);
+    const updatedAt = updatedUser?.privacyUpdatedAt
+      ? new Date(updatedUser.privacyUpdatedAt).toISOString()
+      : now.toISOString();
+
+    await refreshPrivacy(uidStr);
 
     return res.status(StatusCodes.OK).json({
       success: true,
       message: `Badge visibility updated to ${visibility}.`,
-      data: { visibility },
+      data: { visibility, badgeVisibility: visibility, version, updatedAt },
     });
   } catch (error) {
     return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({

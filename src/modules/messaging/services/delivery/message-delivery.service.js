@@ -23,14 +23,16 @@ import * as notificationService from "../../../notifications/services/notificati
 export const deliverMessage = async ({ senderId, receiverId, data }) => {
   const online = isUserOnline(receiverId);
 
-  const [viewing, expiresAt] = await Promise.all([
+  const [viewing, expiresAt, receiverPrivacy, senderPrivacy] = await Promise.all([
     online ? isUserViewingChat(receiverId, senderId) : false,
     getExpiry(senderId, receiverId),
+    getOrFetchPrivacy(receiverId),
+    getOrFetchPrivacy(senderId),
   ]);
 
   const canSendReceipt =
-    getPrivacy(receiverId).readReceipts !== false &&
-    getPrivacy(senderId).readReceipts !== false;
+    receiverPrivacy?.readReceipts !== false &&
+    senderPrivacy?.readReceipts !== false;
   const seenNow = viewing && canSendReceipt;
   const now = new Date();
 
@@ -54,10 +56,9 @@ export const deliverMessage = async ({ senderId, receiverId, data }) => {
     `[delivery] message ${message._id} saved (status: ${message.status}). Broadcasting to receiver ${receiverId} and sender ${senderId}`,
   );
 
-  const receiverPrivacy = await getOrFetchPrivacy(receiverId);
-  const isReceiverLocked = (receiverPrivacy?.lockedChats || []).includes(
-    String(senderId),
-  );
+  const isReceiverLocked = (receiverPrivacy?.lockedChats || [])
+    .map(String)
+    .includes(String(senderId));
 
   if (isReceiverLocked) {
     const redactedPayload = {
@@ -161,22 +162,46 @@ export const deliverMessage = async ({ senderId, receiverId, data }) => {
         }
       }
 
-      notificationService.dispatchNotification({
-        recipientId: receiverId,
-        senderId,
-        category: notifCategory,
-        type: notifType,
-        title,
-        body,
-        dedupKey: `dm_${String(message._id)}`,
-        isActiveViewer: Boolean(viewing),
-        data: {
-          conversationId: String(senderId),
-          peerId: String(senderId),
-          messageId: String(message._id),
-          isE2EE,
-        },
-      }).catch((e) => console.error("[deliverMessage] notification dispatch error:", e?.message));
+      if (isReceiverLocked) {
+        notificationService
+          .dispatchNotification({
+            recipientId: receiverId,
+            senderId,
+            category: "message",
+            type: "message_received",
+            title: "Locked Chat",
+            body: "You received a new message.",
+            dedupKey: `dm_${String(message._id)}`,
+            isActiveViewer: Boolean(viewing),
+            data: {
+              conversationId: String(senderId),
+              peerId: String(senderId),
+              messageId: String(message._id),
+              isE2EE,
+              isLocked: true,
+            },
+          })
+          .catch((e) => console.error("[deliverMessage] notification dispatch error:", e?.message));
+      } else {
+        notificationService
+          .dispatchNotification({
+            recipientId: receiverId,
+            senderId,
+            category: notifCategory,
+            type: notifType,
+            title,
+            body,
+            dedupKey: `dm_${String(message._id)}`,
+            isActiveViewer: Boolean(viewing),
+            data: {
+              conversationId: String(senderId),
+              peerId: String(senderId),
+              messageId: String(message._id),
+              isE2EE,
+            },
+          })
+          .catch((e) => console.error("[deliverMessage] notification dispatch error:", e?.message));
+      }
     } catch (_err) {}
   }
 
@@ -201,11 +226,15 @@ export const markMessagesSeen = async (userId, otherUserId) => {
     throw err;
   }
 
-  const blocked = await isBlockedEitherWay(userId, otherUserId);
+  const [blocked, myPriv, otherPriv] = await Promise.all([
+    isBlockedEitherWay(userId, otherUserId),
+    getOrFetchPrivacy(userId),
+    getOrFetchPrivacy(otherUserId),
+  ]);
   const canReceipt =
     !blocked &&
-    getPrivacy(userId).readReceipts !== false &&
-    getPrivacy(otherUserId).readReceipts !== false;
+    myPriv?.readReceipts !== false &&
+    otherPriv?.readReceipts !== false;
 
   const unseen = await messageRepository
     .find({

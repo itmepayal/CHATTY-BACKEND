@@ -130,6 +130,14 @@ export const createGroupWithMembers = async ({
     await emitGroupToMembers(group, GROUP_SOCKET_EVENTS.GROUP_CREATED);
 
     trackActivity(meId, "groups_created", 1);
+    trackActivity(meId, "groups_joined", 1, { distinctKey: String(created._id) });
+    for (const memberId of dedupedMemberIds) {
+      trackActivity(memberId, "groups_joined", 1, { distinctKey: String(created._id) });
+    }
+    if (created.groupType === "public" || created.visibility === "public") {
+      trackActivity(meId, "communities_created", 1);
+      trackActivity(meId, "communities_joined", 1, { distinctKey: String(created._id) });
+    }
 
     return presentGroup(group, {}, meId);
   } catch (error) {
@@ -221,6 +229,10 @@ export const addMembersToGroup = async ({ group, me, rawMemberIds }) => {
   await notifyKeysNeeded(full, newIds);
 
   for (const id of newIds) {
+    trackActivity(id, "groups_joined", 1, { distinctKey: String(group._id) });
+    if (group.groupType === "public" || group.visibility === "public") {
+      trackActivity(id, "communities_joined", 1, { distinctKey: String(group._id) });
+    }
     if (String(id) !== meId) {
       notificationService
         .dispatchNotification({

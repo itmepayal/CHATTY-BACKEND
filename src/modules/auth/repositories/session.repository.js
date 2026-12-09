@@ -39,11 +39,38 @@ export const findActiveSessionsForUser = (userId, options = {}) => {
   })
     .sort({ lastActivity: -1 })
     .select(
-      options.projection || "_id device ip location lastActivity createdAt",
+      options.projection || "_id device ip location locationMetadata.source locationMetadata.capturedAt locationMetadata.accuracy locationMetadata.permissionStatus locationMetadata.resolvedLocation lastActivity createdAt",
     );
   if (options.session) query.session(options.session);
   return options.lean === false ? query : query.lean();
 };
+
+export const updateCurrentSessionLocation = async ({
+  userId,
+  sessionId,
+  location,
+}) =>
+  Session.findOneAndUpdate(
+    {
+      _id: toObjectId(sessionId),
+      userId: toObjectId(userId),
+      revoked: false,
+      expiresAt: { $gt: new Date() },
+    },
+    {
+      $set: {
+        "locationMetadata.latitude": location.latitude,
+        "locationMetadata.longitude": location.longitude,
+        "locationMetadata.accuracy": location.accuracy,
+        "locationMetadata.source": location.source,
+        "locationMetadata.capturedAt": location.capturedAt,
+        "locationMetadata.permissionStatus": location.permissionStatus,
+        "locationMetadata.resolvedLocation": location.resolvedLocation,
+        ...(location.resolvedLocation ? { location: location.resolvedLocation } : {}),
+      },
+    },
+    { new: true, projection: "_id location locationMetadata" },
+  ).lean();
 
 export const findActiveForUser = (userId, options) =>
   findActiveSessionsForUser(userId, options);
@@ -116,6 +143,7 @@ const sessionRepository = Object.freeze({
   findOwnedSession,
   findActiveSessionsForUser,
   findActiveForUser,
+  updateCurrentSessionLocation,
   revokeOtherActiveSessions,
   revokeOthersForUser,
   revokeById,

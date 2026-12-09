@@ -48,6 +48,11 @@ router.get(
   authMiddleware,
   giftController.getTransactions,
 );
+router.get(
+  "/wallet/transactions/:id",
+  authMiddleware,
+  giftController.getTransactionDetail,
+);
 
 // Gifting Actions & History (Requires Auth)
 router.post("/send", authMiddleware, giftController.sendGift);

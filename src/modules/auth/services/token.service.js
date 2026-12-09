@@ -3,6 +3,7 @@ import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../shared/errors/api-error.js";
 import * as userRepository from "../../users/repositories/user.repository.js";
 import * as sessionRepository from "../repositories/session.repository.js";
+import * as deviceKeyRepository from "../../e2ee/repositories/device-key.repository.js";
 import {
   refreshTokenSecret,
   AUTH_MESSAGES,
@@ -53,7 +54,7 @@ export const extractRefreshToken = (req) =>
   req.header("x-refresh-token") ||
   null;
 
-export const rotateTokens = async (token) => {
+export const rotateTokens = async (token, { callerDeviceId = null } = {}) => {
   if (!token) {
     throw new ApiError(StatusCodes.UNAUTHORIZED, "Refresh token is required.");
   }
@@ -83,6 +84,60 @@ export const rotateTokens = async (token) => {
         StatusCodes.UNAUTHORIZED,
         AUTH_MESSAGES.INVALID_SESSION_OWNER,
       );
+    }
+
+    const cleanCallerDevice =
+      typeof callerDeviceId === "string" &&
+      callerDeviceId.trim() &&
+      callerDeviceId.trim() !== "device-session-fallback"
+        ? callerDeviceId.trim().slice(0, 128)
+        : null;
+
+    if (
+      session.deviceId &&
+      cleanCallerDevice &&
+      String(session.deviceId) !== String(cleanCallerDevice)
+    ) {
+      const err = new ApiError(
+        StatusCodes.FORBIDDEN,
+        "Refresh token does not belong to this device.",
+      );
+      err.errorCode = "DEVICE_SESSION_MISMATCH";
+      throw err;
+    }
+
+    if (session.deviceTrustStatus === "revoked") {
+      session.revoked = true;
+      session.revokedAt = new Date();
+      await session.save().catch(() => {});
+      const err = new ApiError(
+        StatusCodes.UNAUTHORIZED,
+        "This device was removed from your trusted devices. Sign back in to continue.",
+      );
+      err.errorCode = "DEVICE_REVOKED";
+      throw err;
+    }
+
+    const effectiveDeviceId = session.deviceId || cleanCallerDevice;
+    if (effectiveDeviceId) {
+      const dev = await deviceKeyRepository.findDeviceByUserAndId(
+        session.userId,
+        effectiveDeviceId,
+      );
+      if (dev?.isRevoked || dev?.trustStatus === "revoked") {
+        if (session.deviceTrustStatus !== "pending_verification") {
+          session.revoked = true;
+          session.revokedAt = new Date();
+          session.deviceTrustStatus = "revoked";
+          await session.save().catch(() => {});
+          const err = new ApiError(
+            StatusCodes.UNAUTHORIZED,
+            "This device was removed from your trusted devices. Sign back in to continue.",
+          );
+          err.errorCode = "DEVICE_REVOKED";
+          throw err;
+        }
+      }
     }
 
     const user = await userRepository

@@ -25,6 +25,7 @@ import {
   verifyUnlockToken,
   verifyPinHash,
 } from "../utils/lock-token.util.js";
+import { trackActivity } from "../../badges/services/achievement-engine.service.js";
 
 const MAX_LOCKED_CHATS = 100;
 
@@ -56,6 +57,11 @@ const formatPrivacy = (u, deviceId = null) => {
     aboutVisibility: u.aboutVisibility ?? "everyone",
     statusVisibility: u.statusVisibility ?? "contacts",
     groupAddPermission: u.groupAddPermission ?? "everyone",
+    badgeVisibility: u.badgeVisibility || "public",
+    version: Number(u.privacyVersion || 1),
+    updatedAt: u.privacyUpdatedAt
+      ? new Date(u.privacyUpdatedAt).toISOString()
+      : new Date().toISOString(),
     lastSeenExceptions: toStrList(u.lastSeenExceptions),
     profilePhotoExceptions: toStrList(u.profilePhotoExceptions),
     aboutExceptions: toStrList(u.aboutExceptions),
@@ -88,9 +94,10 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
 
   const rawDeviceId =
     options.deviceId ??
-    body.deviceId ??
+    options.req?.deviceId ??
     options.req?.header?.("X-Device-Id") ??
     options.req?.header?.("x-device-id") ??
+    body.deviceId ??
     null;
   const deviceId =
     typeof rawDeviceId === "string" && rawDeviceId.trim()
@@ -177,8 +184,16 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
       } else {
         $set[key] = rawIds;
       }
+    } else if (key === "badgeVisibility") {
+      if (!["public", "contacts", "private"].includes(val)) {
+        throw new ApiError(
+          StatusCodes.BAD_REQUEST,
+          'Invalid badgeVisibility. Allowed: public, contacts, private.',
+        );
+      }
+      $set.badgeVisibility = val;
     } else if (key === "appLockTimeout") {
-      const timeouts = ["immediately", "1m", "5m", "15m", "1h"];
+      const timeouts = ["immediately", "30s", "1m", "5m", "15m", "1h"];
       if (!timeouts.includes(val)) {
         throw new ApiError(
           StatusCodes.BAD_REQUEST,
@@ -340,15 +355,21 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
     return formatPrivacy(existingUser, deviceId);
   }
 
+  $set.privacyUpdatedAt = new Date();
   const updated = await userRepository
-    .findByIdAndUpdate(userId, { $set }, { new: true, runValidators: true })
-        .select(PRIVACY_SELECT + " +appLockPinHash +chatLockPinHash +deviceAppLocks");
+    .findByIdAndUpdate(
+      userId,
+      { $set, $inc: { privacyVersion: 1 } },
+      { new: true, runValidators: true },
+    )
+    .select(PRIVACY_SELECT + " +appLockPinHash +chatLockPinHash +deviceAppLocks");
 
   if (!updated) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
   }
 
   await refreshPrivacy(userId);
+  trackActivity(userId, "privacy_configured", 1, { absoluteValue: 1 });
 
   return formatPrivacy(updated, deviceId);
 };

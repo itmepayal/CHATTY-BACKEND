@@ -33,6 +33,10 @@ import {
 } from "../validations/two-factor.validation.js";
 import { AUTH_MESSAGES } from "../constants/auth.constants.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
+import {
+  evaluateProfileCompletion,
+  trackActivity,
+} from "../../badges/services/achievement-engine.service.js";
 
 export const setup2FA = async (userId) => {
   const user = await userRepository.findById(userId).select(
@@ -110,6 +114,9 @@ export const enable2FA = async ({ userId, code }) => {
     })
     .catch(() => {});
 
+  trackActivity(userId, "two_factor_enabled", 1, { absoluteValue: 1 });
+  evaluateProfileCompletion(userId);
+
   return {
     recoveryCodes: codes,
     warning: AUTH_MESSAGES.RECOVERY_CODES_WARNING,
@@ -123,6 +130,7 @@ export const verifyLogin2FA = async ({
   userAgent,
   ip,
   clientDevice = null,
+  deviceId = null,
   req = null,
 }) => {
   validate2FAVerifyLoginInput({ challengeToken, code });
@@ -223,13 +231,15 @@ export const verifyLogin2FA = async ({
     })
     .catch(() => {});
 
-  const { accessToken, refreshToken } = await createLoginSession(user, {
+  const sessionRes = await createLoginSession(user, {
     userAgent,
     ip,
     clientDevice,
+    deviceId,
     mfaVerifiedAt: now,
     adminAuthorizationVersion: user.adminAuthorizationVersion ?? 0,
   });
+  const { accessToken, refreshToken } = sessionRes;
 
   if (isAdminAccount(user)) {
     const adminRoles = getNormalizedUserAdminRoles(user);
@@ -280,6 +290,8 @@ export const verifyLogin2FA = async ({
     user,
     accessToken,
     refreshToken,
+    deviceTrustStatus: sessionRes.deviceTrustStatus,
+    deviceId: sessionRes.deviceId,
   };
 };
 
@@ -365,13 +377,15 @@ export const completeAdminMfaEnrollment = async ({
   user.failedLoginCount = 0;
   await user.save({ validateBeforeSave: false });
 
-  const { accessToken, refreshToken } = await createLoginSession(user, {
+  const sessionRes = await createLoginSession(user, {
     userAgent,
     ip,
     clientDevice,
+    deviceId,
     mfaVerifiedAt: now,
     adminAuthorizationVersion: user.adminAuthorizationVersion ?? 0,
   });
+  const { accessToken, refreshToken } = sessionRes;
 
   const adminRoles = getNormalizedUserAdminRoles(user);
   const permissionCount = resolveEffectivePermissions(user).length;

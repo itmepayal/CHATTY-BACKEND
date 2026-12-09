@@ -4,6 +4,7 @@ import * as groupInviteController from "../controllers/group-invite.controller.j
 import messageController from "../../messaging/controllers/messages.controller.js";
 import * as advancedController from "../../messaging/controllers/advanced-messaging.controller.js";
 import authMiddleware from "../../../middlewares/auth.middleware.js";
+import { requireTrustedDevice } from "../../../middlewares/device-trust.middleware.js";
 import requireChatUnlocked from "../../../middlewares/chat-lock.middleware.js";
 import upload, {
   enforceTypeSizeLimit,
@@ -28,7 +29,7 @@ import {
 
 const router = Router();
 
-router.use(authMiddleware);
+router.use(authMiddleware, requireTrustedDevice);
 
 // Group invitations routes
 router.get("/invites/my", groupInviteController.getMyGroupInvites);
@@ -98,6 +99,7 @@ router.get(
 router.get(
   "/:id/messages/pinned",
   validateGroupIdParam,
+  requireChatUnlocked("id"),
   groupController.getPinnedGroupMessages,
 );
 
@@ -144,6 +146,7 @@ router.post(
 router.get(
   "/:id/messages/:messageId/reactions",
   validateMessageParams,
+  requireChatUnlocked("id"),
   (req, res, next) => {
     req.params.groupId = req.params.id;
     return advancedController.getReactionDetails(req, res, next);
@@ -154,6 +157,7 @@ router.get(
 router.get(
   "/:id/messages/:messageId/thread",
   validateMessageParams,
+  requireChatUnlocked("id"),
   (req, res, next) => {
     req.params.groupId = req.params.id;
     return advancedController.getThread(req, res, next);
@@ -198,6 +202,7 @@ router.post(
 router.get(
   "/:id/messages/:messageId/poll",
   validateMessageParams,
+  requireChatUnlocked("id"),
   (req, res, next) => {
     req.params.groupId = req.params.id;
     return advancedController.getPollDetails(req, res, next);

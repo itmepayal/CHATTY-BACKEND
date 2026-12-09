@@ -182,14 +182,14 @@ export const getAdminOverview = async () => {
           $group: {
             _id: null,
             totalRecords: { $sum: 1 },
-            activeAwards: { $sum: { $cond: [{ $eq: ["$isRevoked", false] }, 1, 0] } },
+            activeAwards: { $sum: { $cond: [{ $ne: ["$isRevoked", true] }, 1, 0] } },
             revokedAwards: { $sum: { $cond: [{ $eq: ["$isRevoked", true] }, 1, 0] } },
             manualAwards: {
               $sum: {
                 $cond: [
                   {
                     $and: [
-                      { $eq: ["$isRevoked", false] },
+                      { $ne: ["$isRevoked", true] },
                       { $eq: ["$awardSource", "manual"] },
                     ],
                   },
@@ -203,7 +203,7 @@ export const getAdminOverview = async () => {
                 $cond: [
                   {
                     $and: [
-                      { $eq: ["$isRevoked", false] },
+                      { $ne: ["$isRevoked", true] },
                       { $ne: ["$awardSource", "manual"] },
                     ],
                   },
@@ -214,7 +214,7 @@ export const getAdminOverview = async () => {
             },
             uniqueRecipientIds: {
               $addToSet: {
-                $cond: [{ $eq: ["$isRevoked", false] }, "$userId", "$$REMOVE"],
+                $cond: [{ $ne: ["$isRevoked", true] }, "$userId", "$$REMOVE"],
               },
             },
           },
@@ -232,7 +232,7 @@ export const getAdminOverview = async () => {
         },
       ]),
       UserBadge.aggregate([
-        { $match: { isRevoked: false } },
+        { $match: { isRevoked: { $ne: true } } },
         { $group: { _id: "$badgeId", activeAwardCount: { $sum: 1 } } },
         { $sort: { activeAwardCount: -1 } },
         { $limit: 1 },
@@ -418,7 +418,7 @@ export const listAdminBadges = async (query = {}) => {
             $group: {
               _id: null,
               activeAwardCount: {
-                $sum: { $cond: [{ $eq: ["$isRevoked", false] }, 1, 0] },
+                $sum: { $cond: [{ $ne: ["$isRevoked", true] }, 1, 0] },
               },
               revokedAwardCount: {
                 $sum: { $cond: [{ $eq: ["$isRevoked", true] }, 1, 0] },
@@ -570,16 +570,16 @@ export const getAdminBadgeDetail = async (badgeIdOrSlug) => {
     auditLogs,
     automationConfig,
   ] = await Promise.all([
-    UserBadge.countDocuments({ badgeId: badge._id, isRevoked: false }),
+    UserBadge.countDocuments({ badgeId: badge._id, isRevoked: { $ne: true } }),
     UserBadge.countDocuments({ badgeId: badge._id, isRevoked: true }),
-    UserBadge.countDocuments({ badgeId: badge._id, isRevoked: false, awardSource: "manual" }),
+    UserBadge.countDocuments({ badgeId: badge._id, isRevoked: { $ne: true }, awardSource: "manual" }),
     UserBadge.countDocuments({
       badgeId: badge._id,
-      isRevoked: false,
+      isRevoked: { $ne: true },
       awardSource: { $ne: "manual" },
     }),
     AchievementProgress.countDocuments({ badgeSlug: badge.slug }),
-    UserBadge.find({ badgeId: badge._id, isRevoked: false })
+    UserBadge.find({ badgeId: badge._id, isRevoked: { $ne: true } })
       .sort({ unlockedAt: -1 })
       .limit(20)
       .populate("userId", SAFE_USER_POPULATE)
@@ -651,7 +651,7 @@ export const getBadgeRecipients = async (badgeIdOrSlug, query = {}) => {
   const search = String(query.search || "").trim();
 
   const filter = { badgeId: badge._id };
-  if (status === "active") filter.isRevoked = false;
+  if (status === "active") filter.isRevoked = { $ne: true };
   else if (status === "revoked") filter.isRevoked = true;
 
   if (source === "manual") filter.awardSource = "manual";
@@ -1214,7 +1214,7 @@ export const searchUsersForBadge = async (q = "", limit = 15) => {
 
   const userIds = users.map((u) => u._id);
   const badgeCounts = await UserBadge.aggregate([
-    { $match: { userId: { $in: userIds }, isRevoked: false } },
+    { $match: { userId: { $in: userIds }, isRevoked: { $ne: true } } },
     { $group: { _id: "$userId", count: { $sum: 1 } } },
   ]);
   const countMap = new Map(badgeCounts.map((b) => [String(b._id), b.count]));
@@ -1239,7 +1239,7 @@ export const listAdminAwards = async (query = {}) => {
   const to = String(query.to || "").trim();
 
   const filter = {};
-  if (status === "active") filter.isRevoked = false;
+  if (status === "active") filter.isRevoked = { $ne: true };
   else if (status === "revoked") filter.isRevoked = true;
 
   if (source === "manual") filter.awardSource = "manual";
@@ -1476,7 +1476,7 @@ export const adminManualRevokeBadge = async (
     const opts = txSession ? { session: txSession } : {};
 
     const revoked = await UserBadge.findOneAndUpdate(
-      { userId, badgeSlug: badge.slug, isRevoked: false },
+      { userId, badgeSlug: badge.slug, isRevoked: { $ne: true } },
       {
         $set: {
           isRevoked: true,
@@ -1557,20 +1557,20 @@ export const adminRestoreRevokedAward = async (
   { userBadgeId, userId, badgeId, badgeSlug, reason, note },
 ) => {
   const adminId = req.user._id;
-  let filter = { isRevoked: true };
+  const lookupFilter = {};
 
   if (userBadgeId) {
     if (!isValidObjectId(userBadgeId)) {
       throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid userBadgeId.");
     }
-    filter._id = new mongoose.Types.ObjectId(userBadgeId);
+    lookupFilter._id = new mongoose.Types.ObjectId(userBadgeId);
   } else if (userId && (badgeSlug || badgeId)) {
     if (!isValidObjectId(userId)) {
       throw new ApiError(StatusCodes.BAD_REQUEST, "Valid userId is required.");
     }
     const badge = await resolveBadgeOrThrow(badgeSlug || badgeId);
-    filter.userId = new mongoose.Types.ObjectId(userId);
-    filter.badgeSlug = badge.slug;
+    lookupFilter.userId = new mongoose.Types.ObjectId(userId);
+    lookupFilter.badgeSlug = badge.slug;
   } else {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
@@ -1578,11 +1578,17 @@ export const adminRestoreRevokedAward = async (
     );
   }
 
-  const existing = await UserBadge.findOne(filter).lean();
+  const existing = await UserBadge.findOne(lookupFilter).lean();
   if (!existing) {
     throw new ApiError(
       StatusCodes.NOT_FOUND,
-      "No revoked award record found matching those criteria.",
+      "No award record found matching those criteria.",
+    );
+  }
+  if (existing.isRevoked !== true) {
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      "This badge award is already active.",
     );
   }
 

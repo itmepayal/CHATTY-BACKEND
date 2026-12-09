@@ -1,5 +1,6 @@
 import express from "express";
 import authMiddleware from "../../../middlewares/auth.middleware.js";
+import { requireTrustedDevice } from "../../../middlewares/device-trust.middleware.js";
 import { validate } from "../../../middlewares/validation/validate.middleware.js";
 import { e2eePublicKeysLimiter } from "../../../middlewares/rateLimit/index.js";
 import e2eeController from "../controllers/e2ee.controller.js";
@@ -11,7 +12,7 @@ import {
 
 const router = express.Router();
 
-router.use(authMiddleware);
+router.use(authMiddleware, requireTrustedDevice);
 
 // GET /api/messages/e2ee/public-key/:id
 router.get(

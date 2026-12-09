@@ -15,7 +15,7 @@ const DeviceKeySchema = new mongoose.Schema(
     },
     publicKey: {
       type: mongoose.Schema.Types.Mixed,
-      required: true,
+      default: null,
     },
     deviceName: {
       type: String,
@@ -75,6 +75,48 @@ const DeviceKeySchema = new mongoose.Schema(
       default: true,
       index: true,
     },
+    trustStatus: {
+      type: String,
+      enum: ["pending_verification", "verified", "revoked", "expired"],
+      default: "verified",
+      index: true,
+    },
+    trustedAt: {
+      type: Date,
+      default: null,
+    },
+    approvedByDeviceId: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 128,
+    },
+    approvedLinkRequestId: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 128,
+    },
+    verificationMethod: {
+      type: String,
+      enum: [
+        "initial_device",
+        "device_link_v2",
+        "device_link_legacy",
+        "recovery_key",
+        "legacy_migration",
+        "pending",
+      ],
+      default: "initial_device",
+    },
+    deviceAuthPublicKey: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    trustExpiresAt: {
+      type: Date,
+      default: null,
+    },
     sessionId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Session",
@@ -101,9 +143,29 @@ const DeviceKeySchema = new mongoose.Schema(
   },
 );
 
+DeviceKeySchema.pre("validate", function syncTrustFlags(next) {
+  if (this.trustStatus === "revoked" || this.isRevoked) {
+    this.trustStatus = "revoked";
+    this.isRevoked = true;
+    this.trusted = false;
+  } else if (this.trustStatus === "pending_verification" || this.trustStatus === "expired") {
+    this.isRevoked = false;
+    this.trusted = false;
+  } else if (this.trusted === false) {
+    this.trustStatus = "pending_verification";
+    this.isRevoked = false;
+  } else {
+    this.trustStatus = "verified";
+    this.isRevoked = false;
+    this.trusted = true;
+  }
+  next();
+});
+
 DeviceKeySchema.index({ userId: 1, deviceId: 1 }, { unique: true });
 DeviceKeySchema.index({ userId: 1, isRevoked: 1 });
 DeviceKeySchema.index({ userId: 1, isRevoked: 1, trusted: 1 });
+DeviceKeySchema.index({ userId: 1, trustStatus: 1 });
 
 const DeviceKey = mongoose.model("DeviceKey", DeviceKeySchema);
 

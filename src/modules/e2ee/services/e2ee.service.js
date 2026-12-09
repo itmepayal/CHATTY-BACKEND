@@ -9,12 +9,21 @@ import * as deviceLinkRepository from "../repositories/device-link.repository.js
 import * as mlsRepository from "../repositories/mls.repository.js";
 import Contact from "../../contacts/models/contact.model.js";
 import Session from "../../auth/models/session.model.js";
+import User from "../../users/models/users.model.js";
 import {
+  disconnectUserDevice,
   disconnectUserSession,
   emitToChatViewers,
+  emitToUserDevice,
   emitToUserSession,
   io,
+  promoteSessionSocketTrust,
 } from "../../../infrastructure/socket/socket.js";
+import * as deviceLinkRequestRepository from "../repositories/device-link-request.repository.js";
+import {
+  issueDevicePopChallenge,
+  verifyAndConsumeDevicePopChallenge,
+} from "../utils/device-pop.util.js";
 import {
   E2EE_ERROR_MESSAGES,
   E2EE_RESET_CONFIRM_KEYWORD,
@@ -22,6 +31,7 @@ import {
 } from "../constants/e2ee.constants.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
 import { revokePushEndpointsByDevice } from "../../notifications/services/push-outbox.service.js";
+import { trackActivity } from "../../badges/services/achievement-engine.service.js";
 
 export const getStatus = async (userId) => {
   const user = await userKeyRepository.findE2EEStatus(userId);
@@ -58,8 +68,31 @@ export const registerKeys = async (
     supportedProtocols,
     sessionId,
     userAgent,
+    callerDeviceId = null,
+    callerHeaderDeviceId = null,
+    callerSessionDeviceTrustStatus = null,
   },
 ) => {
+  if (
+    callerSessionDeviceTrustStatus === "pending_verification" ||
+    callerSessionDeviceTrustStatus === "revoked" ||
+    callerSessionDeviceTrustStatus === "expired"
+  ) {
+    const err = new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Device verification required before registering account keys.",
+    );
+    err.errorCode = "DEVICE_VERIFICATION_REQUIRED";
+    throw err;
+  }
+
+  if (callerDeviceId && deviceId && String(callerDeviceId) !== String(deviceId)) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Device identity mismatch.",
+    );
+  }
+
   const existing = await userKeyRepository.findE2EEStatus(userId);
   if (!existing) {
     throw new ApiError(
@@ -125,6 +158,8 @@ export const registerKeys = async (
       },
       encryptedPrivateKey,
       backupVersion: backupVersion || 1,
+      deviceId: deviceId || callerDeviceId || null,
+      sessionId: sessionId || null,
     });
 
     if (!registered) {
@@ -140,6 +175,19 @@ export const registerKeys = async (
         StatusCodes.NOT_FOUND,
         E2EE_ERROR_MESSAGES.USER_NOT_FOUND,
       );
+    }
+
+    // Downgrade any other open sessions created before initial key setup (prevents race bypass)
+    if (sessionId) {
+      await Session.updateMany(
+        {
+          userId,
+          _id: { $ne: sessionId },
+          revoked: false,
+          ...(deviceId ? { deviceId: { $ne: String(deviceId) } } : {}),
+        },
+        { $set: { deviceTrustStatus: "pending_verification" } },
+      ).catch(() => {});
     }
 
     baseResult = {
@@ -166,9 +214,11 @@ export const registerKeys = async (
       platform,
       keyAlgorithm,
       supportedProtocols,
-      trusted: true,
       sessionId,
       userAgent,
+      callerSessionDeviceId: callerDeviceId,
+      callerHeaderDeviceId,
+      callerSessionDeviceTrustStatus,
     });
     return {
       ...baseResult,
@@ -328,6 +378,8 @@ export const updateBackup = async (
       err?.message,
     );
   }
+
+  trackActivity(userId, "e2ee_backup_configured", 1, { absoluteValue: 1 });
 
   return {
     hasBackup: true,
@@ -493,9 +545,11 @@ export const registerDevice = async (
     mlsSignatureKey,
     mlsCredentialType,
     mlsCiphersuite,
-    trusted = true,
     sessionId,
     userAgent,
+    callerSessionDeviceId = null,
+    callerHeaderDeviceId = null,
+    callerSessionDeviceTrustStatus = null,
   },
 ) => {
   if (deviceId === "device-session-fallback") {
@@ -513,6 +567,30 @@ export const registerDevice = async (
     );
   }
 
+  if (
+    callerSessionDeviceId &&
+    String(callerSessionDeviceId) !== String(deviceId)
+  ) {
+    const err = new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Session device identity mismatch.",
+    );
+    err.errorCode = "DEVICE_SESSION_MISMATCH";
+    throw err;
+  }
+
+  if (
+    callerHeaderDeviceId &&
+    String(callerHeaderDeviceId) !== String(deviceId)
+  ) {
+    const err = new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Header device identifier does not match device registration payload.",
+    );
+    err.errorCode = "DEVICE_ID_MISMATCH";
+    throw err;
+  }
+
   const user = await userKeyRepository.findE2EEStatus(userId);
   if (!user) {
     throw new ApiError(
@@ -521,16 +599,102 @@ export const registerDevice = async (
     );
   }
 
+  // Strictly block pending/revoked/expired sessions from self-registering as trusted
+  if (
+    callerSessionDeviceTrustStatus === "pending_verification" ||
+    callerSessionDeviceTrustStatus === "revoked" ||
+    callerSessionDeviceTrustStatus === "expired"
+  ) {
+    const err = new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Device verification required. Self-registration of an untrusted device is not permitted.",
+    );
+    err.errorCode = "DEVICE_VERIFICATION_REQUIRED";
+    throw err;
+  }
+
   // Prevent silent re-registration of explicitly revoked devices
   const existing = await deviceKeyRepository.findDeviceByUserAndId(
     userId,
     deviceId,
   );
-  if (existing?.isRevoked) {
+  if (existing?.isRevoked || existing?.trustStatus === "revoked") {
     throw new ApiError(
       StatusCodes.FORBIDDEN,
       "This device has been revoked and cannot be registered without re-authorization.",
     );
+  }
+
+  if (existing?.trustStatus === "pending_verification" || existing?.trusted === false) {
+    const err = new ApiError(
+      StatusCodes.FORBIDDEN,
+      "This device is pending verification and must be approved by a trusted device.",
+    );
+    err.errorCode = "DEVICE_VERIFICATION_REQUIRED";
+    throw err;
+  }
+
+  // If this is a brand-new device for an account that ALREADY has verified trusted device(s):
+  // Any client identifying with X-Device-Id (or distinct session) CANNOT bypass link-request verification.
+  const isExistingVerified =
+    Boolean(existing) &&
+    !existing.isRevoked &&
+    existing.trusted !== false &&
+    (!existing.trustStatus || existing.trustStatus === "verified");
+
+  if (!isExistingVerified) {
+    const verifiedCount =
+      await deviceKeyRepository.countTrustedDevicesForUser(userId);
+    if (verifiedCount > 0 && (callerHeaderDeviceId || callerSessionDeviceId)) {
+      const err = new ApiError(
+        StatusCodes.FORBIDDEN,
+        "Second device cannot register itself as trusted without cryptographic verification.",
+      );
+      err.errorCode = "DEVICE_VERIFICATION_REQUIRED";
+      throw err;
+    }
+
+    // Atomic initial bootstrap claim so simultaneous requests cannot race past verifiedCount === 0
+    if (verifiedCount === 0) {
+      const claim = await User.findOneAndUpdate(
+        {
+          _id: userId,
+          $or: [
+            { initialTrustedDeviceId: null },
+            { initialTrustedDeviceId: { $exists: false } },
+            { initialTrustedDeviceId: String(deviceId) },
+          ],
+        },
+        {
+          $set: {
+            initialTrustedDeviceId: String(deviceId),
+            ...(sessionId ? { initialTrustedSessionId: sessionId } : {}),
+          },
+        },
+        { new: true },
+      ).select("+initialTrustedDeviceId");
+
+      if (!claim && (callerHeaderDeviceId || callerSessionDeviceId)) {
+        const err = new ApiError(
+          StatusCodes.FORBIDDEN,
+          "Another device is already claimed as the initial trusted device. Complete verification first.",
+        );
+        err.errorCode = "DEVICE_VERIFICATION_REQUIRED";
+        throw err;
+      }
+
+      if (sessionId) {
+        await Session.updateMany(
+          {
+            userId,
+            _id: { $ne: sessionId },
+            revoked: false,
+            deviceId: { $ne: String(deviceId) },
+          },
+          { $set: { deviceTrustStatus: "pending_verification" } },
+        ).catch(() => {});
+      }
+    }
   }
 
   // Prevent silent identity key replacement on active devices
@@ -565,10 +729,27 @@ export const registerDevice = async (
     mlsSignatureKey,
     mlsCredentialType,
     mlsCiphersuite,
-    trusted,
+    trusted: true,
+    trustStatus: "verified",
+    verificationMethod: existing?.verificationMethod || "initial_device",
     sessionId,
     userAgent,
   });
+
+  if (sessionId && (callerHeaderDeviceId || callerSessionDeviceId || isBrandNewDevice)) {
+    await Session.updateOne(
+      { _id: sessionId, userId, revoked: false },
+      {
+        $set: {
+          ...(callerSessionDeviceId || callerHeaderDeviceId ? { deviceId: String(deviceId) } : {}),
+          deviceTrustStatus: "verified",
+        },
+      },
+    ).catch(() => {});
+    if (callerSessionDeviceId || callerHeaderDeviceId) {
+      await promoteSessionSocketTrust(userId, sessionId, deviceId).catch(() => {});
+    }
+  }
 
   try {
     io.to(String(userId)).emit("e2ee:device:registered", {
@@ -624,6 +805,17 @@ export const registerDevice = async (
       })
       .catch(() => {});
   }
+
+  deviceKeyRepository
+    .countTrustedDevicesForUser(userId)
+    .then((trustedCount) => {
+      if (trustedCount > 0) {
+        trackActivity(userId, "trusted_devices_count", 1, {
+          absoluteValue: trustedCount,
+        });
+      }
+    })
+    .catch(() => {});
 
   return {
     deviceId: device.deviceId,
@@ -766,7 +958,7 @@ export const getDevices = async (userId, { includeRevoked = false } = {}) => {
 export const revokeDevice = async (
   userId,
   deviceId,
-  { callerSessionId = null } = {},
+  { callerSessionId = null, callerDeviceId = null } = {},
 ) => {
   const existing = await deviceKeyRepository.findDeviceByUserAndId(
     userId,
@@ -781,25 +973,65 @@ export const revokeDevice = async (
     throw new ApiError(StatusCodes.NOT_FOUND, "Device not found.");
   }
 
-  // Revoke linked login session when removing another device/session
+  // Expire any pending link requests for this device immediately
+  await deviceLinkRequestRepository
+    .expirePendingRequestsForDevice(userId, deviceId)
+    .catch(() => {});
+
+  const now = new Date();
   let sessionRevoked = false;
-  const shouldRevokeSession =
+
+  // Revoke ALL login sessions explicitly bound to this deviceId
+  try {
+    const devSessRes = await Session.updateMany(
+      { userId, deviceId: String(deviceId), revoked: false },
+      { $set: { revoked: true, revokedAt: now, deviceTrustStatus: "revoked" } },
+    );
+    if (devSessRes?.modifiedCount > 0) {
+      sessionRevoked = true;
+    }
+  } catch {
+    // non-fatal
+  }
+
+  // Also revoke existing.sessionId if distinct from caller (or explicit self-revocation)
+  const isSelfRevoke = Boolean(
+    callerDeviceId && String(callerDeviceId) === String(deviceId),
+  );
+  const shouldRevokeRecordedSession =
     existing.sessionId &&
-    (!callerSessionId || String(existing.sessionId) !== String(callerSessionId));
-  if (shouldRevokeSession) {
+    (!callerSessionId ||
+      String(existing.sessionId) !== String(callerSessionId) ||
+      isSelfRevoke);
+
+  if (shouldRevokeRecordedSession) {
     try {
       const sessRes = await Session.updateOne(
         { _id: existing.sessionId, userId, revoked: false },
-        { $set: { revoked: true, revokedAt: new Date() } },
+        { $set: { revoked: true, revokedAt: now, deviceTrustStatus: "revoked" } },
       );
-      sessionRevoked = Boolean(sessRes?.modifiedCount);
+      if (sessRes?.modifiedCount) sessionRevoked = true;
       await emitToUserSession(userId, existing.sessionId, "session:revoked", {
         sessionId: String(existing.sessionId),
       });
-      await disconnectUserSession(userId, existing.sessionId);
     } catch {
       // non-fatal
     }
+  }
+
+  // Notify device sockets BEFORE disconnecting them
+  try {
+    await emitToUserDevice(userId, updated.deviceId, "device:revoked", {
+      deviceId: updated.deviceId,
+      id: updated.deviceId,
+      revokedAt: updated.revokedAt || now,
+    });
+  } catch {}
+
+  // Disconnect all sockets for this device immediately
+  await disconnectUserDevice(userId, updated.deviceId).catch(() => {});
+  if (shouldRevokeRecordedSession) {
+    await disconnectUserSession(userId, existing.sessionId).catch(() => {});
   }
 
   // Immediately revoke unused MLS KeyPackages & push endpoints for this device.
@@ -1421,9 +1653,142 @@ export const cancelDeviceLinkSession = async (userId, linkSessionId) => {
   };
 };
 
+export const beginRecoveryVerification = async (
+  userId,
+  { deviceId, sessionId = null } = {},
+) => {
+  if (!deviceId || deviceId === "device-session-fallback") {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Valid device ID is required.");
+  }
+
+  const user = await userKeyRepository.findEncryptedBackup(userId);
+  if (!user) {
+    throw new ApiError(StatusCodes.NOT_FOUND, E2EE_ERROR_MESSAGES.USER_NOT_FOUND);
+  }
+  if (!user.encryptedPrivateKey || !user.publicKey) {
+    throw new ApiError(
+      StatusCodes.NOT_FOUND,
+      E2EE_ERROR_MESSAGES.BACKUP_NOT_FOUND,
+    );
+  }
+
+  const existingDev = await deviceKeyRepository.findDeviceByUserAndId(
+    userId,
+    deviceId,
+  );
+  if (existingDev && (existingDev.isRevoked || existingDev.trustStatus === "revoked")) {
+    const trustedOthers = await deviceKeyRepository.countTrustedDevicesForUser(userId);
+    if (trustedOthers > 0) {
+      const err = new ApiError(
+        StatusCodes.FORBIDDEN,
+        "This device was revoked. Request approval from one of your other trusted devices.",
+      );
+      err.errorCode = "DEVICE_REVOKED";
+      throw err;
+    }
+  }
+
+  const challenge = issueDevicePopChallenge({
+    userId,
+    deviceId,
+    sessionId,
+    purpose: "recovery",
+    expectedPublicKey: user.publicKey,
+  });
+
+  return {
+    ...challenge,
+    encryptedPrivateKey: user.encryptedPrivateKey,
+    backupVersion: user.e2eeBackupVersion || 1,
+    publicKey: user.publicKey,
+  };
+};
+
+export const completeRecoveryVerification = async (
+  userId,
+  {
+    deviceId,
+    sessionId = null,
+    challengeId,
+    proofMac,
+    publicKey = null,
+    deviceName = null,
+    platform = "unknown",
+    userAgent = "",
+  } = {},
+) => {
+  if (!deviceId || deviceId === "device-session-fallback") {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Valid device ID is required.");
+  }
+
+  const user = await userKeyRepository.findE2EEStatus(userId);
+  if (!user || !user.publicKey) {
+    throw new ApiError(StatusCodes.NOT_FOUND, E2EE_ERROR_MESSAGES.KEY_NOT_FOUND);
+  }
+
+  if (
+    publicKey &&
+    (publicKey.x !== user.publicKey.x || publicKey.y !== user.publicKey.y)
+  ) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Recovered key does not match account public key.",
+    );
+  }
+
+  const check = verifyAndConsumeDevicePopChallenge({
+    challengeId,
+    proofMac,
+    userId,
+    deviceId,
+    sessionId,
+    purpose: "recovery",
+  });
+  if (!check.valid) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Recovery cryptographic proof-of-possession verification failed.",
+    );
+  }
+
+  const device = await deviceKeyRepository.upsertDeviceKey(userId, {
+    deviceId,
+    publicKey: user.publicKey,
+    deviceName: deviceName || "Recovered Device",
+    platform: platform || "unknown",
+    trusted: true,
+    trustStatus: "verified",
+    trustedAt: new Date(),
+    verificationMethod: "recovery_key",
+    sessionId,
+    userAgent,
+  });
+
+  if (sessionId) {
+    await Session.updateOne(
+      { _id: sessionId, userId, revoked: false },
+      {
+        $set: {
+          deviceId: String(deviceId),
+          deviceTrustStatus: "verified",
+          lastActivity: new Date(),
+        },
+      },
+    );
+    await promoteSessionSocketTrust(userId, sessionId, deviceId).catch(() => {});
+  }
+
+  return {
+    verified: true,
+    trustStatus: "verified",
+    device,
+  };
+};
+
 const e2eeService = {
   getStatus,
   registerKeys,
+  verifyPublicKey,
   getBackup,
   updateBackup,
   resetKeys,
@@ -1433,8 +1798,11 @@ const e2eeService = {
   heartbeatDevice,
   getDevices,
   revokeDevice,
+  renameDevice,
   rotateDeviceKey,
   getDevicesPublicKeys,
+  beginRecoveryVerification,
+  completeRecoveryVerification,
   requestDeviceLink,
   getDeviceLinkStatus,
   lookupPendingLinkSession,

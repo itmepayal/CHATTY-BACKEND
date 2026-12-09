@@ -21,6 +21,8 @@ export const buildAuthUserPayload = (user, tokens = null, extra = {}) => {
     fullName: user.fullName,
     username: user.username || "",
     email: user.email,
+    bio: user.bio || "",
+    customStatus: user.customStatus || "",
     role: accountType,
     accountType,
     adminRole: adminRoles[0] || null,

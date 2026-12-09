@@ -24,7 +24,10 @@ import {
   sanitizeAndValidateEnvelopes,
 } from "../../utils/e2ee.js";
 import { MAX_TEXT_LENGTH } from "../../constants/messages.constants.js";
-import { trackActivity } from "../../../badges/services/achievement-engine.service.js";
+import {
+  trackActivity,
+  recordDailyEngagement,
+} from "../../../badges/services/achievement-engine.service.js";
 import { recordStickerUsage } from "../../../stickers/services/sticker-marketplace.service.js";
 
 export const sendMessage = async (
@@ -266,6 +269,21 @@ export const sendMessage = async (
 
   // Trigger achievement activity & sticker usage in background
   trackActivity(senderId, "messages_sent", 1);
+  recordDailyEngagement(senderId);
+  trackActivity(senderId, "conversations_started", 1, {
+    distinctKey: String(receiverId),
+  });
+  trackActivity(senderId, "unique_users_interacted", 1, {
+    distinctKey: String(receiverId),
+  });
+  if (
+    message.image?.url ||
+    message.file?.url ||
+    message.audio?.url ||
+    message.video?.url
+  ) {
+    trackActivity(senderId, "media_sent", 1);
+  }
   if (replyTo) {
     trackActivity(senderId, "replies_sent", 1);
   }

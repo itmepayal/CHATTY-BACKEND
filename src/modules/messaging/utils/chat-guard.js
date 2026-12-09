@@ -2,6 +2,7 @@ import { StatusCodes } from "http-status-codes";
 import User from "../../users/models/users.model.js";
 import Contact from "../../contacts/models/contact.model.js";
 import ApiError from "../../../shared/errors/api-error.js";
+import { isBlocked } from "../../privacy/services/block.service.js";
 
 const hasBlocked = (user, otherId) =>
   user?.blockedUsers?.some((b) => String(b) === String(otherId));
@@ -23,7 +24,7 @@ export const assertCanMessage = async (senderId, receiverId) => {
     );
   }
 
-  if (hasBlocked(receiver, senderId)) {
+  if (hasBlocked(receiver, senderId) || (await isBlocked(senderId, receiverId))) {
     throw new ApiError(StatusCodes.FORBIDDEN, "You can't message this user.");
   }
 

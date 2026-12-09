@@ -166,18 +166,20 @@ export const APPEARANCE_BOOL_FIELDS = Object.freeze([
 ]);
 
 export const EDITABLE_FIELDS = Object.freeze([
+  "fullName",
+  "username",
   "bio",
   "customStatus",
   "phone",
   "website",
   "location",
-  "dateOfBirth",
   "gender",
   "dob",
+  "timezone",
 ]);
 
 export const PRIVACY_PROJECTION_FIELDS =
-  "showOnlineStatus onlineStatusVisibility readReceipts typingIndicator lastSeenVisibility profilePhotoVisibility aboutVisibility statusVisibility groupAddPermission lastSeenExceptions profilePhotoExceptions aboutExceptions statusExceptions statusIncluded groupAddExceptions silenceUnknownCallers appLockEnabled appLockTimeout lockedChats";
+  "showOnlineStatus onlineStatusVisibility readReceipts typingIndicator lastSeenVisibility profilePhotoVisibility aboutVisibility statusVisibility groupAddPermission lastSeenExceptions profilePhotoExceptions aboutExceptions statusExceptions statusIncluded groupAddExceptions silenceUnknownCallers appLockEnabled appLockTimeout lockedChats badgeVisibility privacyVersion privacyUpdatedAt";
 
 export const CHAT_PREF_PROJECTION_FIELDS =
   "enterToSend largeEmoji autoScroll";

@@ -7,6 +7,7 @@ import Group from "../../modules/groups/models/group.model.js";
 import User from "../../modules/users/models/users.model.js";
 import Contact from "../../modules/contacts/models/contact.model.js";
 import Session from "../../modules/auth/models/session.model.js";
+import DeviceKey from "../../modules/e2ee/models/device-key.model.js";
 import { accessToken as accessTokenSecret } from "../../modules/auth/constants/auth.constants.js";
 import { corsOriginValidator } from "../../shared/constants/app.constants.js";
 import httpCorsOptions from "../../config/http-cors.config.js";
@@ -47,6 +48,7 @@ const io = new Server(server, {
 
 import {
   groupRoom,
+  settingsRoom,
   onlineUsers,
   DEFAULT_PRIVACY,
   privacyByUser,
@@ -59,6 +61,7 @@ import {
 
 export {
   groupRoom,
+  settingsRoom,
   onlineUsers,
   DEFAULT_PRIVACY,
   privacyByUser,
@@ -72,6 +75,18 @@ export {
 const isObjectId = (v) => typeof v === "string" && /^[a-f\d]{24}$/i.test(v);
 
 const blockCache = new Map();
+
+export const invalidateBlockCacheForUser = (userId) => {
+  const uid = String(userId || "");
+  if (!uid) {
+    blockCache.clear();
+    return;
+  }
+  for (const key of blockCache.keys()) {
+    const [a, b] = key.split(":");
+    if (a === uid || b === uid) blockCache.delete(key);
+  }
+};
 
 const isBlockedEitherWay = async (a, b) => {
   const key = a < b ? `${a}:${b}` : `${b}:${a}`;
@@ -177,6 +192,9 @@ export const emitToTrustedDevices = async (
     const sockets = await io.in(String(userId)).fetchSockets();
     let delivered = 0;
     for (const sock of sockets) {
+      if (sock.data?.deviceVerified !== true) {
+        continue;
+      }
       if (
         excludeSessionId &&
         sock.data?.sessionId &&
@@ -191,8 +209,8 @@ export const emitToTrustedDevices = async (
       ) {
         continue;
       }
-      // If the socket declared a deviceId, enforce trusted membership strictly.
-      if (sock.data?.deviceId && !trustedSet.has(String(sock.data.deviceId))) {
+      // Strict requirement: socket must have an authenticated, verified trusted deviceId
+      if (!sock.data?.deviceId || !trustedSet.has(String(sock.data.deviceId))) {
         continue;
       }
       sock.emit(event, payload);
@@ -213,18 +231,19 @@ export const emitToRequestingDevice = async (
 ) => {
   if (!userId || !event) return 0;
   try {
-    const sockets = await io.in(String(userId)).fetchSockets();
+    const candidateRooms = [];
+    if (sessionId) candidateRooms.push(`device-session:${String(sessionId)}`);
+    if (deviceId) candidateRooms.push(`device:${String(userId)}:${String(deviceId)}`);
+    if (candidateRooms.length === 0) return 0;
+
+    const seenSocketIds = new Set();
     let delivered = 0;
-    for (const sock of sockets) {
-      const matchesSession =
-        sessionId &&
-        sock.data?.sessionId &&
-        String(sock.data.sessionId) === String(sessionId);
-      const matchesDevice =
-        deviceId &&
-        sock.data?.deviceId &&
-        String(sock.data.deviceId) === String(deviceId);
-      if (matchesSession || matchesDevice) {
+    for (const roomName of candidateRooms) {
+      const sockets = await io.in(roomName).fetchSockets();
+      for (const sock of sockets) {
+        if (String(sock.data?.userId || "") !== String(userId)) continue;
+        if (seenSocketIds.has(sock.id)) continue;
+        seenSocketIds.add(sock.id);
         sock.emit(event, payload);
         delivered += 1;
       }
@@ -232,6 +251,95 @@ export const emitToRequestingDevice = async (
     return delivered;
   } catch (err) {
     console.error("[socket] emitToRequestingDevice error:", err?.message || err);
+    return 0;
+  }
+};
+
+export const disconnectUserDevice = async (userId, deviceId) => {
+  if (!userId || !deviceId) return;
+  try {
+    const cleanDeviceId = String(deviceId);
+    const rooms = [String(userId), `device:${String(userId)}:${cleanDeviceId}`];
+    const seen = new Set();
+    for (const room of rooms) {
+      const sockets = await io.in(room).fetchSockets();
+      for (const s of sockets) {
+        if (seen.has(s.id)) continue;
+        if (
+          String(s.data?.userId || "") === String(userId) &&
+          String(s.data?.deviceId || "") === cleanDeviceId
+        ) {
+          seen.add(s.id);
+          s.disconnect(true);
+        }
+      }
+    }
+  } catch (err) {
+    console.error("[socket] disconnectUserDevice error:", err?.message || err);
+  }
+};
+
+export const emitToUserDevice = async (userId, deviceId, event, payload) => {
+  if (!userId || !deviceId || !event) return 0;
+  try {
+    const cleanDeviceId = String(deviceId);
+    const sockets = await io.in(`device:${String(userId)}:${cleanDeviceId}`).fetchSockets();
+    let delivered = 0;
+    for (const sock of sockets) {
+      if (String(sock.data?.userId || "") !== String(userId)) continue;
+      sock.emit(event, payload);
+      delivered += 1;
+    }
+    return delivered;
+  } catch (err) {
+    console.error("[socket] emitToUserDevice error:", err?.message || err);
+    return 0;
+  }
+};
+
+export const promoteSessionSocketTrust = async (userId, sessionId, deviceId = null) => {
+  if (!userId || !sessionId) return 0;
+  try {
+    const sockets = await io.in(`device-session:${String(sessionId)}`).fetchSockets();
+    let promoted = 0;
+    const uid = String(userId);
+    for (const sock of sockets) {
+      if (String(sock.data?.userId || "") !== uid) continue;
+      const wasVerified = sock.data.deviceVerified === true;
+      sock.data.deviceVerified = true;
+      sock.data.deviceTrustStatus = "verified";
+      if (deviceId) {
+        sock.data.deviceId = String(deviceId);
+        sock.join(`device:${uid}:${String(deviceId)}`);
+      }
+      sock.join(uid);
+      if (!wasVerified) {
+        try {
+          const groups = await Group.find({ "members.userId": uid })
+            .select("_id")
+            .lean();
+          for (const g of groups) {
+            sock.join(groupRoom(g._id));
+          }
+          if (!onlineUsers.has(uid)) onlineUsers.set(uid, new Set());
+          onlineUsers.get(uid).add(sock.id);
+          registerCallHandlers(io, sock, {
+            isUserOnline,
+            isBusy: isUserInGroupCall,
+          });
+          registerGroupCallHandlers(io, sock);
+          registerLocationHandlers(io, sock, { isBlockedEitherWay });
+          sock.emit("device:trust:verified", {
+            deviceId: sock.data.deviceId || null,
+            trustStatus: "verified",
+          });
+        } catch {}
+      }
+      promoted += 1;
+    }
+    return promoted;
+  } catch (err) {
+    console.error("[socket] promoteSessionSocketTrust error:", err?.message || err);
     return 0;
   }
 };
@@ -318,12 +426,13 @@ io.use(async (socket, next) => {
       return next(new Error(`Unauthorized: Invalid token (${err.message})`));
     }
 
+    let sessionDoc = null;
     if (decoded.sessionId) {
-      const session = await Session.findById(decoded.sessionId)
-        .select("revoked expiresAt userId")
+      sessionDoc = await Session.findById(decoded.sessionId)
+        .select("revoked expiresAt userId deviceId deviceTrustStatus")
         .lean();
 
-      if (!session || session.revoked || session.expiresAt < new Date()) {
+      if (!sessionDoc || sessionDoc.revoked || sessionDoc.expiresAt < new Date()) {
         if (platformSettings?.maintenanceMode) {
           return next(new Error("MAINTENANCE_MODE"));
         }
@@ -333,9 +442,9 @@ io.use(async (socket, next) => {
         return next(new Error("Unauthorized: Session revoked or expired"));
       }
 
-      if (String(session.userId) !== String(decoded.id)) {
+      if (String(sessionDoc.userId) !== String(decoded.id)) {
         console.error(
-          `[socket] Connection rejected: Session user mismatch (${session.userId} !== ${decoded.id})`,
+          `[socket] Connection rejected: Session user mismatch (${sessionDoc.userId} !== ${decoded.id})`,
         );
         return next(new Error("Unauthorized: Invalid session owner"));
       }
@@ -386,14 +495,76 @@ io.use(async (socket, next) => {
       socket.handshake.headers?.["x-device-id"] ||
       socket.handshake.query?.deviceId ||
       null;
+    const handshakeDeviceId =
+      typeof rawDeviceId === "string" &&
+      rawDeviceId.trim() &&
+      rawDeviceId.trim() !== "device-session-fallback"
+        ? rawDeviceId.trim().slice(0, 128)
+        : null;
+
+    if (
+      sessionDoc?.deviceId &&
+      handshakeDeviceId &&
+      String(sessionDoc.deviceId) !== String(handshakeDeviceId)
+    ) {
+      return next(new Error("Forbidden: Device session mismatch"));
+    }
+
+    if (sessionDoc?.deviceTrustStatus === "revoked") {
+      return next(new Error("Unauthorized: Device revoked"));
+    }
+
+    const effectiveDeviceId = sessionDoc?.deviceId || handshakeDeviceId || null;
+    let deviceTrustStatus = sessionDoc?.deviceTrustStatus || null;
+    let deviceVerified = true;
+
+    if (effectiveDeviceId) {
+      const dev = await DeviceKey.findOne({
+        userId: decoded.id,
+        deviceId: effectiveDeviceId,
+      })
+        .select("isRevoked trusted trustStatus")
+        .lean();
+
+      if (dev?.isRevoked || dev?.trustStatus === "revoked") {
+        if (sessionDoc?.deviceTrustStatus !== "pending_verification") {
+          return next(new Error("Unauthorized: Device revoked"));
+        }
+        deviceTrustStatus = "pending_verification";
+        deviceVerified = false;
+      } else if (sessionDoc?.deviceTrustStatus === "pending_verification") {
+        deviceTrustStatus = "pending_verification";
+        deviceVerified = false;
+      } else if (dev) {
+        deviceVerified = dev.trustStatus === "verified" && dev.trusted !== false;
+        deviceTrustStatus =
+          dev.trustStatus ||
+          (deviceVerified ? "verified" : "pending_verification");
+      } else {
+        const hasVerifiedDevices = await DeviceKey.exists({
+          userId: decoded.id,
+          isRevoked: false,
+          trusted: { $ne: false },
+          trustStatus: { $in: ["verified", null] },
+        });
+        if (hasVerifiedDevices) {
+          deviceTrustStatus = "pending_verification";
+          deviceVerified = false;
+        }
+      }
+    } else if (
+      sessionDoc?.deviceTrustStatus === "pending_verification" ||
+      sessionDoc?.deviceTrustStatus === "expired"
+    ) {
+      deviceVerified = false;
+    }
 
     socket.data.userId = String(decoded.id);
     socket.data.fullName = user.fullName || decoded.fullName;
     socket.data.sessionId = decoded.sessionId || null;
-    socket.data.deviceId =
-      typeof rawDeviceId === "string" && rawDeviceId.trim()
-        ? rawDeviceId.trim().slice(0, 128)
-        : null;
+    socket.data.deviceId = effectiveDeviceId;
+    socket.data.deviceVerified = Boolean(deviceVerified);
+    socket.data.deviceTrustStatus = deviceTrustStatus || "legacy_untracked";
     socket.data.isAdmin = isAdmin;
 
     next();
@@ -618,13 +789,11 @@ export const notifyUserPresenceChange = async (
         !isExcludedFromLastSeen);
 
     if (isOnline) {
-      if (canSeeOnline) {
-        io.to(viewerId).emit("presence:updated", {
-          userId: uId,
-          isOnline: true,
-          lastSeen: null,
-        });
-      }
+      io.to(viewerId).emit("presence:updated", {
+        userId: uId,
+        isOnline: canSeeOnline,
+        lastSeen: !canSeeOnline && canSeeLastSeen ? lastSeen : null,
+      });
     } else {
       if (canSeeOnline || canSeeLastSeen) {
         io.to(viewerId).emit("presence:updated", {
@@ -641,6 +810,79 @@ export const notifyUserPresenceChange = async (
   }
 };
 
+const emitToAuthorizedOnlineViewers = async (userId, emitFn) => {
+  const uId = String(userId);
+  const activeViewerIds = Array.from(onlineUsers.keys()).filter(
+    (id) => id !== uId,
+  );
+  if (!activeViewerIds.length) return;
+
+  try {
+    const [blockers, uDoc] = await Promise.all([
+      User.find({ _id: { $in: activeViewerIds }, blockedUsers: uId })
+        .select("_id")
+        .lean(),
+      User.findById(uId).select("blockedUsers").lean(),
+    ]);
+    const blockerSet = new Set(blockers.map((b) => String(b._id)));
+    const myBlockedSet = new Set((uDoc?.blockedUsers || []).map(String));
+
+    for (const vId of activeViewerIds) {
+      if (!blockerSet.has(vId) && !myBlockedSet.has(vId)) {
+        emitFn(vId);
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+};
+
+export const emitProfileUpdatedToAuthorized = async (userId) => {
+  const uId = String(userId);
+  io.to(uId).emit("user:profile-updated", { userId: uId });
+  await emitToAuthorizedOnlineViewers(uId, (vId) => {
+    io.to(vId).emit("user:profile-updated", { userId: uId });
+  });
+};
+
+/**
+ * Broadcasts a viewer-safe badge visibility invalidation to non-blocked online viewers
+ * without exposing the owner's private visibility policy (`contacts` vs `private`).
+ */
+export const emitBadgeVisibilityToAuthorized = async (
+  userId,
+  { version, updatedAt } = {},
+) => {
+  const uId = String(userId);
+  const viewerPayload = {
+    userId: uId,
+    ...(typeof version === "number" ? { version } : {}),
+    updatedAt: updatedAt || new Date().toISOString(),
+  };
+  await emitToAuthorizedOnlineViewers(uId, (vId) => {
+    io.to(vId).emit("badge:visibility:updated", viewerPayload);
+    io.to(vId).emit("badge:visibility-updated", viewerPayload);
+  });
+};
+
+/**
+ * Broadcasts a viewer-safe featured-badge invalidation to non-blocked online viewers.
+ * Viewers verify visibility rules via GET /badges/user/:userId.
+ */
+export const emitBadgeFeaturedToAuthorized = async (
+  userId,
+  { updatedAt } = {},
+) => {
+  const uId = String(userId);
+  const viewerPayload = {
+    userId: uId,
+    updatedAt: updatedAt || new Date().toISOString(),
+  };
+  await emitToAuthorizedOnlineViewers(uId, (vId) => {
+    io.to(vId).emit("badge:featured:updated", viewerPayload);
+  });
+};
+
 export const broadcastOnline = async () => {
   for (const id of onlineUsers.keys()) {
     sendAuthorizedOnlineList(id);
@@ -649,12 +891,46 @@ export const broadcastOnline = async () => {
 
 export const refreshPrivacy = async (userId) => {
   const uId = String(userId);
+  invalidateBlockCacheForUser(uId);
   await loadPrivacy(uId);
   const priv = getPrivacy(uId);
+  const updatedAt = priv.updatedAt || new Date().toISOString();
+  const version = Number(priv.version || 1);
+  const envelope = {
+    type: "privacy",
+    version,
+    updatedAt,
+    settings: priv,
+  };
+  const ownerBadgeVisPayload = {
+    userId: uId,
+    badgeVisibility: priv.badgeVisibility || "public",
+    visibility: priv.badgeVisibility || "public",
+    version,
+    updatedAt,
+  };
 
-  io.to(uId).emit("privacy:settings-updated", priv);
-  io.to(uId).emit("privacy:update", priv);
-  io.emit("user:profile-updated", { userId: uId });
+  io.to(uId).to(settingsRoom(uId)).emit("privacy:settings-updated", priv);
+  io.to(uId).to(settingsRoom(uId)).emit("privacy:update", priv);
+  io.to(uId).to(settingsRoom(uId)).emit("privacy:updated", envelope);
+  io.to(uId).to(settingsRoom(uId)).emit("settings:updated", envelope);
+  io.to(uId).to(settingsRoom(uId)).emit("badge:visibility:updated", ownerBadgeVisPayload);
+  io.to(uId).to(settingsRoom(uId)).emit("badge:visibility-updated", ownerBadgeVisPayload);
+  io.to(uId).to(settingsRoom(uId)).emit("security:updated", {
+    type: "security",
+    version,
+    updatedAt,
+    security: {
+      chatLockEnabled: Boolean(priv.chatLockEnabled),
+      lockedChatsCount: Array.isArray(priv.lockedChats)
+        ? priv.lockedChats.length
+        : 0,
+    },
+  });
+  await Promise.all([
+    emitProfileUpdatedToAuthorized(uId),
+    emitBadgeVisibilityToAuthorized(uId, { version, updatedAt }),
+  ]);
 
   try {
     const isOnline = isUserOnline(uId);
@@ -696,72 +972,17 @@ export const refreshPrivacy = async (userId) => {
       }
     }
   }
-
-  const isOnline = (onlineUsers.get(uId)?.size || 0) > 0;
-  const onlineVis =
-    priv.showOnlineStatus === false
-      ? "nobody"
-      : (priv.onlineStatusVisibility ?? "everyone");
-
-  const otherActiveViewers = Array.from(onlineUsers.keys()).filter(
-    (id) => id !== uId,
-  );
-
-  if (isOnline && otherActiveViewers.length) {
-    if (onlineVis === "nobody") {
-      for (const vId of otherActiveViewers) {
-        io.to(vId).emit("presence:updated", {
-          userId: uId,
-          isOnline: false,
-          lastSeen: null,
-        });
-      }
-    } else {
-      let allowedViewerIds = otherActiveViewers;
-      if (onlineVis === "contacts") {
-        const contactsOfU = await Contact.find({
-          ownerId: uId,
-          contactId: { $in: otherActiveViewers },
-        })
-          .select("contactId")
-          .lean();
-        allowedViewerIds = contactsOfU.map((c) => String(c.contactId));
-      }
-
-      const [blockers, uDoc] = await Promise.all([
-        User.find({ _id: { $in: otherActiveViewers }, blockedUsers: uId })
-          .select("_id")
-          .lean(),
-        User.findById(uId).select("blockedUsers").lean(),
-      ]);
-
-      const blockerSet = new Set(blockers.map((b) => String(b._id)));
-      const myBlockedSet = new Set((uDoc?.blockedUsers || []).map(String));
-      const allowedSet = new Set(allowedViewerIds);
-
-      for (const vId of otherActiveViewers) {
-        const canSee =
-          allowedSet.has(vId) && !blockerSet.has(vId) && !myBlockedSet.has(vId);
-
-        io.to(vId).emit("presence:updated", {
-          userId: uId,
-          isOnline: canSee,
-          lastSeen: null,
-        });
-      }
-    }
-  }
-
-  for (const activeId of onlineUsers.keys()) {
-    await sendAuthorizedOnlineList(activeId);
-  }
 };
 
 io.on("connection", (socket) => {
   const userId = socket.data.userId;
 
-  socket.use(async (_packet, next) => {
+  socket.use(async (packet, next) => {
     try {
+      const eventName = Array.isArray(packet) ? packet[0] : "";
+      if (socket.data?.deviceVerified !== true && eventName !== "device:identify") {
+        return next(new Error("DEVICE_VERIFICATION_REQUIRED"));
+      }
       if (socket.data?.isAdmin === true) {
         return next();
       }
@@ -784,26 +1005,31 @@ io.on("connection", (socket) => {
     }
   });
 
-  console.log("[socket] connected:", userId, socket.id);
+  console.log("[socket] connected:", userId, socket.id, "verified:", socket.data.deviceVerified);
 
-  socket.join(userId);
-  console.log(`[socket] socket ${socket.id} joined user room ${userId}`);
-
-  const isFirstConnection =
-    !onlineUsers.has(userId) || onlineUsers.get(userId).size === 0;
-
-  if (!onlineUsers.has(userId)) {
-    onlineUsers.set(userId, new Set());
+  if (socket.data.sessionId) {
+    socket.join(`device-session:${String(socket.data.sessionId)}`);
+  }
+  if (socket.data.deviceId) {
+    socket.join(`device:${userId}:${String(socket.data.deviceId)}`);
   }
 
-  onlineUsers.get(userId).add(socket.id);
+  if (socket.data.deviceVerified) {
+    socket.join(userId);
+    socket.join(settingsRoom(userId));
+    console.log(`[socket] socket ${socket.id} joined user room ${userId}`);
+  } else {
+    console.log(`[socket] socket ${socket.id} isolated in pending verification state`);
+  }
 
-  registerCallHandlers(io, socket, {
-    isUserOnline,
-    isBusy: isUserInGroupCall,
-  });
-  registerGroupCallHandlers(io, socket);
-  registerLocationHandlers(io, socket, { isBlockedEitherWay });
+  if (socket.data.deviceVerified) {
+    registerCallHandlers(io, socket, {
+      isUserOnline,
+      isBusy: isUserInGroupCall,
+    });
+    registerGroupCallHandlers(io, socket);
+    registerLocationHandlers(io, socket, { isBlockedEitherWay });
+  }
 
   socket.data.typingTo = new Set();
   socket.data.typingGroups = new Set();
@@ -813,11 +1039,40 @@ io.on("connection", (socket) => {
 
   socket.on(
     "device:identify",
-    safeHandler("device:identify", (payload) => {
+    safeHandler("device:identify", async (payload) => {
       const devId =
         typeof payload === "string" ? payload : payload?.deviceId;
-      if (typeof devId === "string" && devId.trim()) {
-        socket.data.deviceId = devId.trim().slice(0, 128);
+      if (typeof devId !== "string" || !devId.trim() || devId.trim() === "device-session-fallback") {
+        return;
+      }
+      const cleanId = devId.trim().slice(0, 128);
+      // Never allow spoofing or reassigning a socket already bound to a different deviceId
+      if (socket.data.deviceId && socket.data.deviceId !== cleanId) {
+        return;
+      }
+      socket.data.deviceId = cleanId;
+      socket.join(`device:${userId}:${cleanId}`);
+
+      const dev = await DeviceKey.findOne({ userId, deviceId: cleanId })
+        .select("isRevoked trusted trustStatus")
+        .lean()
+        .catch(() => null);
+      if (dev?.isRevoked || dev?.trustStatus === "revoked") {
+        if (socket.data.deviceTrustStatus !== "pending_verification") {
+          socket.emit("device:revoked", { deviceId: cleanId });
+          socket.disconnect(true);
+        }
+        return;
+      }
+      // Never escalate deviceVerified if session is pending_verification or unverified device
+      if (
+        dev &&
+        (dev.trustStatus !== "verified" || dev.trusted === false) &&
+        socket.data.deviceVerified
+      ) {
+        socket.data.deviceVerified = false;
+        socket.leave(userId);
+        socket.leave(settingsRoom(userId));
       }
     }),
   );
@@ -866,6 +1121,33 @@ io.on("connection", (socket) => {
     "group:close",
     safeHandler("group:close", () => {
       socket.data.activeGroupId = null;
+    }),
+  );
+
+  socket.on(
+    "settings:subscribe",
+    safeHandler("settings:subscribe", async (_payload, ack) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+      if (socket.data?.deviceVerified !== true) {
+        return reply({ ok: false, code: "DEVICE_VERIFICATION_REQUIRED" });
+      }
+      socket.join(settingsRoom(userId));
+      const priv = await getOrFetchPrivacy(userId);
+      const syncPayload = {
+        type: "privacy",
+        version: Number(priv.version || 1),
+        updatedAt: priv.updatedAt || new Date().toISOString(),
+        settings: priv,
+      };
+      socket.emit("settings:sync", syncPayload);
+      return reply({ ok: true, ...syncPayload });
+    }),
+  );
+
+  socket.on(
+    "settings:unsubscribe",
+    safeHandler("settings:unsubscribe", () => {
+      socket.leave(settingsRoom(userId));
     }),
   );
 
@@ -925,7 +1207,8 @@ io.on("connection", (socket) => {
       }
 
       // If sender or recipient has disabled typing indicator, DROP event completely
-      if (getPrivacy(userId).typingIndicator === false) return;
+      const senderPrivacy = await getOrFetchPrivacy(userId);
+      if (senderPrivacy?.typingIndicator === false) return;
       const targetPrivacy = await getOrFetchPrivacy(to);
       if (targetPrivacy?.typingIndicator === false) return;
 
@@ -962,7 +1245,8 @@ io.on("connection", (socket) => {
       if (!socket.rooms.has(room)) return;
 
       // If user has disabled typing indicator, DROP event completely
-      if (!getPrivacy(userId).typingIndicator) return;
+      const senderPrivacy = await getOrFetchPrivacy(userId);
+      if (senderPrivacy?.typingIndicator === false) return;
 
       if (
         !socketLimiter.consume(
@@ -1101,7 +1385,18 @@ io.on("connection", (socket) => {
 
   (async () => {
     try {
+      if (!socket.data.deviceVerified) {
+        return;
+      }
       await loadPrivacy(userId);
+      if (!socket.connected) return;
+
+      const isFirstConnection =
+        !onlineUsers.has(userId) || onlineUsers.get(userId).size === 0;
+      if (!onlineUsers.has(userId)) {
+        onlineUsers.set(userId, new Set());
+      }
+      onlineUsers.get(userId).add(socket.id);
 
       try {
         const groups = await Group.find({

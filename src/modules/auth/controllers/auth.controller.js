@@ -31,6 +31,11 @@ const sessionContext = (req) => ({
   userAgent: req.headers["user-agent"],
   ip: getIp(req),
   clientDevice: req.body?.device ?? null,
+  deviceId:
+    req.headers?.["x-device-id"] ||
+    req.body?.device?.deviceId ||
+    req.body?.deviceId ||
+    null,
 });
 
 export const registerUser = asyncHandler(async (req, res) => {
@@ -45,20 +50,31 @@ export const registerUser = asyncHandler(async (req, res) => {
     );
   }
 
-  const { user, accessToken, refreshToken } = await authService.register({
-    fullName: req.body.fullName,
-    email: req.body.email,
-    password: req.body.password,
-    file: req.file,
-    username: req.body.username,
-    ...sessionContext(req),
-  });
+  const { user, accessToken, refreshToken, deviceTrustStatus, deviceId } =
+    await authService.register({
+      fullName: req.body.fullName,
+      email: req.body.email,
+      password: req.body.password,
+      file: req.file,
+      username: req.body.username,
+      ...sessionContext(req),
+    });
 
   setAuthCookies(res, accessToken, refreshToken);
 
   return new ApiResponse(
     StatusCodes.CREATED,
-    buildAuthUserPayload(user, { accessToken, refreshToken }),
+    buildAuthUserPayload(
+      user,
+      { accessToken, refreshToken },
+      {
+        deviceTrust: {
+          deviceId: deviceId || null,
+          status: deviceTrustStatus || "verified",
+          requiresVerification: deviceTrustStatus === "pending_verification",
+        },
+      },
+    ),
     "User registered successfully",
   ).send(res);
 });
@@ -108,6 +124,11 @@ export const loginUser = asyncHandler(async (req, res) => {
       {
         twoFactorEnabled: Boolean(result.user.twoFactorEnabled),
         loginAlerts: result.user.loginAlerts,
+        deviceTrust: {
+          deviceId: result.deviceId || null,
+          status: result.deviceTrustStatus || "verified",
+          requiresVerification: result.deviceTrustStatus === "pending_verification",
+        },
       },
     ),
     "User login successfully",
@@ -117,6 +138,9 @@ export const loginUser = asyncHandler(async (req, res) => {
 export const refreshToken = asyncHandler(async (req, res) => {
   const tokens = await tokenService.rotateTokens(
     tokenService.extractRefreshToken(req),
+    {
+      callerDeviceId: req.headers?.["x-device-id"] || req.body?.deviceId || null,
+    },
   );
 
   setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
@@ -149,7 +173,14 @@ export const checkAuth = asyncHandler(async (req, res) => {
     buildAuthUserPayload(
       user,
       req.token ? { accessToken: req.token } : null,
-      extras,
+      {
+        ...extras,
+        deviceTrust: {
+          deviceId: req.deviceId || null,
+          status: req.deviceTrustStatus || "legacy_untracked",
+          requiresVerification: req.deviceTrustStatus === "pending_verification",
+        },
+      },
     ),
     "Authenticated user fetched successfully",
   ).send(res);

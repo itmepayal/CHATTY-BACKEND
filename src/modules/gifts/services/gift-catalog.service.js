@@ -24,10 +24,79 @@ const NEW_ARRIVAL_FILTER = {
   ],
 };
 
+let giftsSeedPromise = null;
+let giftsSeedVerified = false;
+
+/**
+ * Ensures the canonical 600-item Gift catalog is seeded once on cold databases
+ * without overwriting administrator edits or duplicating existing documents.
+ */
+export const ensureGiftsSeededOnce = async () => {
+  if (giftsSeedVerified) return;
+  if (giftsSeedPromise) return giftsSeedPromise;
+
+  giftsSeedPromise = (async () => {
+    const existingCount = await Gift.estimatedDocumentCount();
+    if (existingCount > 0) {
+      giftsSeedVerified = true;
+      return;
+    }
+
+    const ops = GIFTS.map((raw, index) => {
+      const g = normalizeGiftFlagAliases(raw);
+      return {
+        updateOne: {
+          filter: { slug: String(g.slug).toLowerCase() },
+          update: {
+            $setOnInsert: {
+              name: g.name,
+              slug: String(g.slug).toLowerCase(),
+              customId: g.id || g.customId || undefined,
+              description: g.description || "",
+              category: g.category || "Love & Romance",
+              subcategory: (g.subcategory || "").toLowerCase(),
+              tags: Array.isArray(g.tags) ? g.tags : [],
+              coinPrice: Math.max(1, Number(g.coinPrice) || 25),
+              icon: g.icon || "🎁",
+              image: g.image || "/gifts/default.svg",
+              thumbnail: g.thumbnail || g.image || "",
+              animationAsset: g.animationAsset || "",
+              assetType: g.assetType || "svg",
+              isAnimated: Boolean(g.isAnimated),
+              isPremium: Boolean(g.isPremium),
+              isPopular: Boolean(g.isPopular),
+              isTrending: Boolean(g.isTrending),
+              isLimitedEdition: Boolean(g.isLimitedEdition),
+              isNewArrival: Boolean(g.isNewArrival),
+              isActive: g.isActive !== false,
+              displayOrder: Number(g.displayOrder ?? index),
+              rarity: g.rarity || "common",
+              gradient: Array.isArray(g.gradient) ? g.gradient : [],
+              badge: g.badge || "",
+              color: g.color || "",
+            },
+          },
+          upsert: true,
+        },
+      };
+    });
+
+    if (ops.length > 0) {
+      await Gift.bulkWrite(ops, { ordered: false }).catch(() => {});
+    }
+    giftsSeedVerified = true;
+  })().finally(() => {
+    giftsSeedPromise = null;
+  });
+
+  return giftsSeedPromise;
+};
+
 /**
  * Retrieves paginated, filtered, and sorted gift catalog from DB.
  */
 export const getGiftCatalog = async (query = {}, currentUserId = null) => {
+  await ensureGiftsSeededOnce();
   const page = Math.max(1, parseInt(query.page, 10) || 1);
   const limit = Math.min(1000, Math.max(1, parseInt(query.limit, 10) || 100));
   const skip = (page - 1) * limit;
@@ -160,6 +229,7 @@ export const getGiftCatalog = async (query = {}, currentUserId = null) => {
  * Retrieves category breakdown with real-time active gift counts.
  */
 export const getGiftCategories = async () => {
+  await ensureGiftsSeededOnce();
   const counts = await Gift.aggregate([
     { $match: { isActive: true } },
     { $group: { _id: "$category", count: { $sum: 1 } } },
@@ -191,6 +261,7 @@ export const getGiftCategories = async () => {
  * Retrieves curated featured gifts for store highlights.
  */
 export const getFeaturedGifts = async () => {
+  await ensureGiftsSeededOnce();
   const [trending, popular, limited, premium, newArrivals, luxury] = await Promise.all([
     Gift.find({ isActive: true, isTrending: true }).limit(8).lean(),
     Gift.find({ isActive: true, isPopular: true }).limit(8).lean(),
@@ -218,6 +289,7 @@ export const getFeaturedGifts = async () => {
  */
 export const findGiftByIdOrSlug = async (idOrSlug) => {
   if (!idOrSlug) return null;
+  await ensureGiftsSeededOnce();
   const identifier = String(idOrSlug).trim();
 
   // 1. Valid 24-character hexadecimal MongoDB ObjectId

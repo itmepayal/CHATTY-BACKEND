@@ -76,6 +76,16 @@ const DeviceLinkRequestSchema = new mongoose.Schema(
       trim: true,
       maxlength: 128,
     },
+    challengeNonce: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 256,
+    },
+    completedAt: {
+      type: Date,
+      default: null,
+    },
     consumedAt: {
       type: Date,
       default: null,

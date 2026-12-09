@@ -62,7 +62,7 @@ export const existsByUserId = async (userId, options = {}) => {
 
 export const findE2EEStatus = async (userId, options = {}) => {
   const query = User.findById(toObjectId(userId)).select(
-    "+publicKey +encryptedPrivateKey +e2eeBackupVersion +e2eeBackupUpdatedAt +publicKeyUpdatedAt",
+    "+publicKey +encryptedPrivateKey +e2eeBackupVersion +e2eeBackupUpdatedAt +publicKeyUpdatedAt +initialTrustedDeviceId +initialTrustedSessionId",
   );
 
   if (options.session) query.session(options.session);
@@ -72,7 +72,7 @@ export const findE2EEStatus = async (userId, options = {}) => {
 
 export const registerInitialKeysAtomic = async (
   userId,
-  { publicKey, encryptedPrivateKey, backupVersion = 1 },
+  { publicKey, encryptedPrivateKey, backupVersion = 1, deviceId = null, sessionId = null },
   options = {},
 ) => {
   const now = new Date();
@@ -88,6 +88,8 @@ export const registerInitialKeysAtomic = async (
         publicKeyUpdatedAt: now,
         e2eeBackupVersion: backupVersion,
         e2eeBackupUpdatedAt: now,
+        ...(deviceId ? { initialTrustedDeviceId: String(deviceId) } : {}),
+        ...(sessionId ? { initialTrustedSessionId: toObjectId(sessionId) } : {}),
       },
     },
     {
@@ -96,7 +98,7 @@ export const registerInitialKeysAtomic = async (
       ...options,
     },
   ).select(
-    "+publicKey +encryptedPrivateKey +e2eeBackupVersion +e2eeBackupUpdatedAt +publicKeyUpdatedAt",
+    "+publicKey +encryptedPrivateKey +e2eeBackupVersion +e2eeBackupUpdatedAt +publicKeyUpdatedAt +initialTrustedDeviceId +initialTrustedSessionId",
   );
 
   if (options.session) query.session(options.session);
@@ -163,6 +165,8 @@ export const resetE2EEIdentity = async (userId, options = {}) => {
         publicKeyUpdatedAt: 1,
         e2eeBackupVersion: 1,
         e2eeBackupUpdatedAt: 1,
+        initialTrustedDeviceId: 1,
+        initialTrustedSessionId: 1,
       },
     },
     {

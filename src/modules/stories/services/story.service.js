@@ -21,6 +21,7 @@ import {
   resolveValidatedStoryDuration,
 } from "../utils/story-media.util.js";
 import { io } from "../../../infrastructure/socket/socket.js";
+import { onlineUsers } from "../../../infrastructure/socket/socket-state.js";
 import { emitAdminEvent } from "../../admin/socket/admin.socket.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { trackActivity } from "../../badges/services/achievement-engine.service.js";
@@ -346,11 +347,21 @@ export const createStory = async ({
     // Always emit to story owner's socket room
     io.to(String(userId)).emit("story:new", storyData);
 
-    const currentUser = await User.findById(userId).select("blockedUsers");
-    const blockedIds = new Set((currentUser?.blockedUsers || []).map(String));
+    const [currentUser, blockers] = await Promise.all([
+      User.findById(userId).select("blockedUsers").lean(),
+      User.find({ blockedUsers: userId }).select("_id").lean(),
+    ]);
+    const blockedIds = new Set([
+      ...(currentUser?.blockedUsers || []).map(String),
+      ...blockers.map((b) => String(b._id)),
+    ]);
 
     if (privacy === "everyone") {
-      io.emit("story:new", storyData);
+      for (const viewerIdStr of onlineUsers.keys()) {
+        if (viewerIdStr !== String(userId) && !blockedIds.has(viewerIdStr)) {
+          io.to(viewerIdStr).emit("story:new", storyData);
+        }
+      }
     } else if (privacy === "contacts") {
       const contacts = await Contact.find({ ownerId: userId }).select("contactId");
       for (const c of contacts) {
@@ -664,6 +675,7 @@ export const recordStoryView = async (storyId, viewerId) => {
   if (updatedStory.viewCount !== uniqueCount) {
     await Story.updateOne({ _id: storyId }, { $set: { viewCount: uniqueCount } });
   }
+  trackActivity(story.userId, "story_views_received", 1);
 
   // Record aggregate non-PII view metric for historical Super Admin analytics
   recordStoryMetric({

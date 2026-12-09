@@ -16,24 +16,42 @@ export const upsertDeviceKey = async (
     mlsCredentialType,
     mlsCiphersuite,
     trusted,
+    trustStatus,
+    trustedAt,
+    approvedByDeviceId,
+    approvedLinkRequestId,
+    verificationMethod,
+    deviceAuthPublicKey,
+    trustExpiresAt,
     sessionId,
     userAgent,
     incrementVersion = false,
   },
   options = {},
 ) => {
+  const now = new Date();
+  const resolvedTrustStatus =
+    trustStatus ||
+    (trusted === false ? "pending_verification" : "verified");
+  const isVerified = resolvedTrustStatus === "verified";
+
   const setFields = {
     publicKey,
     deviceName: deviceName || "Web Browser",
-    isRevoked: false,
-    revokedAt: null,
-    lastActiveAt: new Date(),
+    isRevoked: resolvedTrustStatus === "revoked",
+    revokedAt: resolvedTrustStatus === "revoked" ? now : null,
+    trusted: isVerified,
+    trustStatus: resolvedTrustStatus,
+    lastActiveAt: now,
   };
-  if (trusted !== undefined) {
-    setFields.trusted = Boolean(trusted);
-  } else {
-    setFields.trusted = true;
+  if (isVerified) {
+    setFields.trustedAt = trustedAt || now;
   }
+  if (approvedByDeviceId !== undefined) setFields.approvedByDeviceId = approvedByDeviceId;
+  if (approvedLinkRequestId !== undefined) setFields.approvedLinkRequestId = approvedLinkRequestId;
+  if (verificationMethod !== undefined) setFields.verificationMethod = verificationMethod;
+  if (deviceAuthPublicKey !== undefined) setFields.deviceAuthPublicKey = deviceAuthPublicKey;
+  if (trustExpiresAt !== undefined) setFields.trustExpiresAt = trustExpiresAt;
   if (sessionId !== undefined) setFields.sessionId = sessionId || null;
   if (userAgent !== undefined) setFields.userAgent = String(userAgent || "").slice(0, 512);
   if (platform) setFields.platform = platform;
@@ -58,7 +76,7 @@ export const upsertDeviceKey = async (
       $set: setFields,
       ...(incrementVersion ? { $inc: { keyVersion: 1 } } : {}),
       $setOnInsert: {
-        createdAt: new Date(),
+        createdAt: now,
         ...(incrementVersion ? {} : { keyVersion: 1 }),
       },
     },
@@ -73,6 +91,73 @@ export const upsertDeviceKey = async (
   if (options.session) query.session(options.session);
 
   return options.lean === false ? query : query.lean();
+};
+
+export const upsertPendingDevice = async (
+  userId,
+  {
+    deviceId,
+    deviceName,
+    platform = "unknown",
+    sessionId = null,
+    userAgent = "",
+    deviceAuthPublicKey = null,
+    trustExpiresAt = null,
+  },
+  options = {},
+) => {
+  const uid = toObjectId(userId);
+  const cleanDeviceId = String(deviceId);
+  const existing = await DeviceKey.findOne({ userId: uid, deviceId: cleanDeviceId }).lean();
+  // Never downgrade or un-revoke an already verified or revoked device passively on login
+  if (existing) {
+    const patch = { lastActiveAt: new Date() };
+    if (deviceName) patch.deviceName = deviceName;
+    if (platform) patch.platform = platform;
+    if (sessionId) patch.sessionId = sessionId;
+    if (userAgent) patch.userAgent = String(userAgent).slice(0, 512);
+    if (deviceAuthPublicKey) patch.deviceAuthPublicKey = deviceAuthPublicKey;
+    if (trustExpiresAt) patch.trustExpiresAt = trustExpiresAt;
+    return DeviceKey.findOneAndUpdate(
+      { _id: existing._id },
+      { $set: patch },
+      { new: true, ...options },
+    ).lean();
+  }
+
+  return DeviceKey.findOneAndUpdate(
+    { userId: uid, deviceId: cleanDeviceId },
+    {
+      $setOnInsert: {
+        userId: uid,
+        deviceId: cleanDeviceId,
+        publicKey: null,
+        deviceName: deviceName || "New Device",
+        platform: platform || "unknown",
+        trusted: false,
+        trustStatus: "pending_verification",
+        isRevoked: false,
+        verificationMethod: "pending",
+        sessionId: sessionId || null,
+        userAgent: String(userAgent || "").slice(0, 512),
+        deviceAuthPublicKey: deviceAuthPublicKey || null,
+        trustExpiresAt: trustExpiresAt || null,
+        lastActiveAt: new Date(),
+      },
+    },
+    { upsert: true, new: true, runValidators: true, ...options },
+  ).lean();
+};
+
+export const countDeviceHistoryForUser = async (userId) => {
+  return DeviceKey.countDocuments({ userId: toObjectId(userId) });
+};
+
+export const countRevokedDevicesForUser = async (userId) => {
+  return DeviceKey.countDocuments({
+    userId: toObjectId(userId),
+    $or: [{ isRevoked: true }, { trustStatus: "revoked" }],
+  });
 };
 
 export const findDeviceByUserAndId = async (userId, deviceId, options = {}) => {
@@ -90,8 +175,10 @@ export const findActiveDevicesForUser = async (userId, options = {}) => {
   const query = DeviceKey.find({
     userId: toObjectId(userId),
     isRevoked: false,
+    trusted: { $ne: false },
+    trustStatus: { $in: ["verified", null] },
   }).select(
-    "userId deviceId publicKey signedPreKey oneTimePreKeys deviceName platform keyAlgorithm supportedProtocols mlsSignatureKey mlsCredentialType mlsCiphersuite keyVersion trusted sessionId userAgent lastActiveAt createdAt",
+    "userId deviceId publicKey signedPreKey oneTimePreKeys deviceName platform keyAlgorithm supportedProtocols mlsSignatureKey mlsCredentialType mlsCiphersuite keyVersion trusted trustStatus sessionId userAgent lastActiveAt createdAt",
   );
 
   if (options.session) query.session(options.session);
@@ -104,8 +191,9 @@ export const findTrustedDevicesForUser = async (userId, options = {}) => {
     userId: toObjectId(userId),
     isRevoked: false,
     trusted: { $ne: false },
+    trustStatus: { $in: ["verified", null] },
   }).select(
-    "userId deviceId publicKey deviceName platform keyVersion trusted sessionId userAgent lastActiveAt createdAt",
+    "userId deviceId publicKey deviceName platform keyVersion trusted trustStatus sessionId userAgent lastActiveAt createdAt",
   );
 
   if (options.session) query.session(options.session);
@@ -118,6 +206,7 @@ export const countTrustedDevicesForUser = async (userId) => {
     userId: toObjectId(userId),
     isRevoked: false,
     trusted: { $ne: false },
+    trustStatus: { $in: ["verified", null] },
   });
 };
 
@@ -125,7 +214,7 @@ export const findAllDevicesForUser = async (userId, options = {}) => {
   const query = DeviceKey.find({
     userId: toObjectId(userId),
   }).select(
-    "userId deviceId publicKey signedPreKey oneTimePreKeys deviceName platform keyAlgorithm supportedProtocols mlsSignatureKey mlsCredentialType mlsCiphersuite keyVersion trusted sessionId userAgent isRevoked revokedAt lastActiveAt createdAt",
+    "userId deviceId publicKey signedPreKey oneTimePreKeys deviceName platform keyAlgorithm supportedProtocols mlsSignatureKey mlsCredentialType mlsCiphersuite keyVersion trusted trustStatus trustedAt approvedByDeviceId verificationMethod sessionId userAgent isRevoked revokedAt lastActiveAt createdAt",
   );
 
   if (options.session) query.session(options.session);
@@ -138,6 +227,8 @@ export const findActiveDevicesForUsers = async (userIds, options = {}) => {
   const query = DeviceKey.find({
     userId: { $in: objectIds },
     isRevoked: false,
+    trusted: { $ne: false },
+    trustStatus: { $in: ["verified", null] },
   }).select(
     "userId deviceId publicKey signedPreKey oneTimePreKeys deviceName platform keyAlgorithm supportedProtocols mlsSignatureKey mlsCredentialType mlsCiphersuite keyVersion lastActiveAt createdAt",
   );
@@ -158,6 +249,7 @@ export const revokeDevice = async (userId, deviceId, options = {}) => {
       $set: {
         isRevoked: true,
         trusted: false,
+        trustStatus: "revoked",
         revokedAt: now,
         lastActiveAt: now,
       },
@@ -238,10 +330,14 @@ export const deleteDevicesForUser = async (userId, options = {}) => {
 
 const deviceKeyRepository = Object.freeze({
   upsertDeviceKey,
+  upsertPendingDevice,
+  countDeviceHistoryForUser,
+  countRevokedDevicesForUser,
   findDeviceByUserAndId,
   findActiveDevicesForUser,
   findTrustedDevicesForUser,
   countTrustedDevicesForUser,
+  findAllDevicesForUser,
   findActiveDevicesForUsers,
   revokeDevice,
   renameDeviceByUserAndId,

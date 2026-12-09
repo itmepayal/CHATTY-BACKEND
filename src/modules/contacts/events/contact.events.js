@@ -11,6 +11,7 @@ import {
   CONTACT_REQUEST_CANCELLED,
   CONTACT_BLOCKED,
   CONTACT_UNBLOCKED,
+  CONTACT_RELATIONSHIP_INVALIDATED,
 } from "../../../shared/constants/socket-events.constants.js";
 
 export const syncPrivacy = async (userIds) => {
@@ -73,4 +74,8 @@ export const emitContactBlocked = (userId, payload) => {
 
 export const emitContactUnblocked = (userId, payload) => {
   io.to(String(userId)).emit(CONTACT_UNBLOCKED, payload);
+};
+
+export const emitRelationshipInvalidated = (userId, payload) => {
+  io.to(String(userId)).emit(CONTACT_RELATIONSHIP_INVALIDATED, payload);
 };

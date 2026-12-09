@@ -11,6 +11,7 @@ import * as userRepository from "../repositories/user.repository.js";
 import * as contactRepo from "../../contacts/repositories/contact.repository.js";
 import * as contactRequestRepo from "../../contacts/repositories/contact-request.repository.js";
 import { isValidObjectId } from "../../../shared/utils/object-id.util.js";
+import { isBlocked as isBlockedRelation } from "../../privacy/services/block.service.js";
 import { clientUrl } from "../../../shared/constants/app.constants.js";
 
 export const updateProfile = asyncHandler(async (req, res) => {
@@ -140,10 +141,11 @@ export const removeFavorite = asyncHandler(async (req, res) => {
 
 const extractDeviceId = (req) => {
   const raw =
-    req.body?.deviceId ??
-    req.query?.deviceId ??
+    req.deviceId ??
     req.header("X-Device-Id") ??
     req.header("x-device-id") ??
+    req.body?.deviceId ??
+    req.query?.deviceId ??
     null;
   return typeof raw === "string" && raw.trim() ? raw.trim() : null;
 };
@@ -234,7 +236,10 @@ export const setMyPublicKey = asyncHandler(async (req, res) => {
 });
 
 export const getUserPublicKey = asyncHandler(async (req, res) => {
-  const data = await userKeyService.fetchUserPublicKey(req.params.id);
+  const data = await userKeyService.fetchUserPublicKey(
+    req.params.id,
+    req.user._id,
+  );
 
   return new ApiResponse(StatusCodes.OK, data, "Public key fetched.").send(res);
 });
@@ -349,6 +354,14 @@ export const extractUserIdentifierFromPayload = (payload) => {
 
 export const getUserQRCode = asyncHandler(async (req, res) => {
   const targetId = req.params.id || req.user._id;
+  if (String(targetId) !== String(req.user._id)) {
+    if (await isBlockedRelation(req.user._id, targetId)) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        "Cannot generate QR code for this user.",
+      );
+    }
+  }
   const { user } = await userProfileService.fetchUserProfileForViewer(
     targetId,
     req.user._id,
@@ -414,19 +427,22 @@ export const resolveQRPayload = asyncHandler(async (req, res) => {
     req.user._id,
   );
 
-  const [isContact, isBlocked] = await Promise.all([
+  const [isContact, blocked] = await Promise.all([
     contactRepo.existsContact(req.user._id, targetUser._id),
-    contactRepo.isBlockedBidirectional(req.user._id, targetUser._id),
+    isBlockedRelation(req.user._id, targetUser._id),
   ]);
 
-  const activeRequest = await contactRequestRepo.findActiveRequestBetween(
-    req.user._id,
-    targetUser._id,
-  );
+  const activeRequest = blocked
+    ? null
+    : await contactRequestRepo.findActiveRequestBetween(
+        req.user._id,
+        targetUser._id,
+      );
 
   let relationship = "none";
-  if (isBlocked) relationship = "blocked";
-  else if (isContact) relationship = "connected";
+  if (blocked) {
+    relationship = safeUser?.isBlocked ? "blocked" : "none";
+  } else if (isContact) relationship = "connected";
   else if (activeRequest) {
     relationship =
       String(activeRequest.senderId) === String(req.user._id)
@@ -434,9 +450,10 @@ export const resolveQRPayload = asyncHandler(async (req, res) => {
         : "incoming_request";
   }
 
-  const mutualCount = (
-    await contactRepo.findMutualContactIds(req.user._id, targetUser._id)
-  ).length;
+  const mutualCount = blocked
+    ? 0
+    : (await contactRepo.findMutualContactIds(req.user._id, targetUser._id))
+        .length;
 
   const baseUrl = (clientUrl || "http://localhost:5173").replace(/\/+$/, "");
   const userIdentifier =
@@ -447,6 +464,7 @@ export const resolveQRPayload = asyncHandler(async (req, res) => {
     {
       user: safeUser,
       relationship,
+      canAddContact: !blocked,
       requestId: activeRequest ? String(activeRequest._id) : null,
       mutualCount,
       shareUrl: `${baseUrl}/user/${encodeURIComponent(userIdentifier)}`,

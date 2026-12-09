@@ -1,5 +1,6 @@
 import net from "node:net";
 import { normalizeIp } from "./device-info.js";
+import { normalizeLocationLabel } from "./reverse-geolocation.js";
 
 export const LOCATION_UNAVAILABLE = "Location unavailable";
 
@@ -69,8 +70,7 @@ export const isPublicRoutableIp = (rawIp) => {
 export const formatApproxLocation = ({ city, region, country } = {}) => {
   const parts = [];
   for (const raw of [city, region, country]) {
-    if (typeof raw !== "string") continue;
-    const clean = raw.trim();
+    const clean = normalizeLocationLabel(raw);
     if (!clean) continue;
     if (!parts.some((existing) => existing.toLowerCase() === clean.toLowerCase())) {
       parts.push(clean);

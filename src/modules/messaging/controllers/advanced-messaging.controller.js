@@ -1,8 +1,44 @@
 import { StatusCodes } from "http-status-codes";
+import mongoose from "mongoose";
 import * as reactionService from "../services/reactions/reaction.service.js";
 import * as threadService from "../services/threads/thread.service.js";
 import * as pollService from "../services/polls/poll.service.js";
 import * as disappearingService from "../services/disappearing/disappearing.service.js";
+import Message from "../models/message.model.js";
+import { verifyChatLockAccess } from "../../../middlewares/chat-lock.middleware.js";
+
+const ensureMessageChatUnlocked = async (
+  req,
+  res,
+  { isGroup, groupId, messageId },
+) => {
+  let targetChatId = null;
+  if (isGroup && groupId) {
+    targetChatId = String(groupId);
+  } else if (messageId && mongoose.Types.ObjectId.isValid(messageId)) {
+    const msg = await Message.findById(messageId)
+      .select("senderId receiverId")
+      .lean();
+    if (msg) {
+      const uid = String(req.user?._id || req.user?.id || "");
+      const sId = String(msg.senderId);
+      const rId = String(msg.receiverId);
+      if (uid === sId) targetChatId = rId;
+      else if (uid === rId) targetChatId = sId;
+    }
+  }
+  if (!targetChatId) return true;
+  const check = await verifyChatLockAccess(req, targetChatId);
+  if (!check.unlocked) {
+    res.status(StatusCodes.LOCKED).json({
+      success: false,
+      code: "CHAT_LOCKED",
+      message: check.message || "Conversation is locked.",
+    });
+    return false;
+  }
+  return true;
+};
 
 // Reactions
 export const toggleReaction = async (req, res, next) => {
@@ -37,6 +73,16 @@ export const getReactionDetails = async (req, res, next) => {
     const groupId = req.params.groupId || req.query.groupId || null;
     const messageId = req.params.messageId;
 
+    if (
+      !(await ensureMessageChatUnlocked(req, res, {
+        isGroup,
+        groupId,
+        messageId,
+      }))
+    ) {
+      return;
+    }
+
     const result = await reactionService.getReactionDetails({
       userId: req.user._id,
       messageId,
@@ -60,6 +106,16 @@ export const getThread = async (req, res, next) => {
     const groupId = req.params.groupId || req.query.groupId || null;
     const parentMessageId = req.params.messageId;
     const { page, limit } = req.query;
+
+    if (
+      !(await ensureMessageChatUnlocked(req, res, {
+        isGroup,
+        groupId,
+        messageId: parentMessageId,
+      }))
+    ) {
+      return;
+    }
 
     const result = await threadService.getThread({
       userId: req.user._id,
@@ -190,6 +246,16 @@ export const getPollDetails = async (req, res, next) => {
     const isGroup = Boolean(req.params.groupId || req.query.isGroup === "true");
     const groupId = req.params.groupId || req.query.groupId || null;
     const messageId = req.params.messageId;
+
+    if (
+      !(await ensureMessageChatUnlocked(req, res, {
+        isGroup,
+        groupId,
+        messageId,
+      }))
+    ) {
+      return;
+    }
 
     const result = await pollService.getPollDetails({
       userId: req.user._id,

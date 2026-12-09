@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { after, before, beforeEach, describe, it } from "node:test";
 import request from "supertest";
+import jwt from "jsonwebtoken";
 import { setupTestEnvironment, teardownTestEnvironment } from "./test-env.js";
 import Session from "../src/modules/auth/models/session.model.js";
 import User from "../src/modules/users/models/users.model.js";
 import { clearGeolocationCache } from "../src/shared/utils/ip-geolocation.js";
+import { clearReverseGeolocationCache } from "../src/shared/utils/reverse-geolocation.js";
 
 describe("Session Device Metadata & IP Geolocation", () => {
   let env;
@@ -15,12 +17,15 @@ describe("Session Device Metadata & IP Geolocation", () => {
   let geoCalls = [];
   let geoDelayMs = 0;
   let geoMode = "ok";
+  let reverseServer;
+  let reversePort;
 
   const resetGeoState = () => {
     geoCalls = [];
     geoDelayMs = 0;
     geoMode = "ok";
     clearGeolocationCache();
+    clearReverseGeolocationCache();
   };
 
   before(async () => {
@@ -82,6 +87,23 @@ describe("Session Device Metadata & IP Geolocation", () => {
       });
     });
 
+    reverseServer = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        address: {
+          city: "Chandigarh",
+          state: "Chandigarh",
+          country: "India",
+        },
+      }));
+    });
+    await new Promise((resolve) => {
+      reverseServer.listen(0, "127.0.0.1", () => {
+        reversePort = reverseServer.address().port;
+        resolve();
+      });
+    });
+
     user = await User.create({
       fullName: "Session Metadata Tester",
       username: "session_meta_tester",
@@ -99,6 +121,7 @@ describe("Session Device Metadata & IP Geolocation", () => {
     delete process.env.IP_GEOLOCATION_URL;
     delete process.env.IP_GEOLOCATION_ENABLED;
     delete process.env.IP_GEOLOCATION_TIMEOUT_MS;
+    delete process.env.REVERSE_GEOCODING_URL;
   });
 
   after(async () => {
@@ -107,6 +130,9 @@ describe("Session Device Metadata & IP Geolocation", () => {
     delete process.env.IP_GEOLOCATION_TIMEOUT_MS;
     if (geoServer) {
       await new Promise((resolve) => geoServer.close(resolve));
+    }
+    if (reverseServer) {
+      await new Promise((resolve) => reverseServer.close(resolve));
     }
     await teardownTestEnvironment();
   });
@@ -194,6 +220,88 @@ describe("Session Device Metadata & IP Geolocation", () => {
     assert.equal(iosSession.appVersion, "1.0.0");
     assert.equal(iosSession.deviceType, "mobile");
     assert.equal(iosSession.browser, null);
+  });
+
+  it("updates only the authenticated current session and never returns precise coordinates", async () => {
+    process.env.REVERSE_GEOCODING_URL = `http://127.0.0.1:${reversePort}/reverse`;
+    const login = () =>
+      request(env.app)
+        .post("/api/v1/auth/login")
+        .send({ email: user.email, password: "Password123!" });
+    const firstLogin = await login();
+    const secondLogin = await login();
+    const firstToken = firstLogin.body.data.token.accessToken;
+    const secondToken = secondLogin.body.data.token.accessToken;
+    const firstSessionId = jwt.decode(firstToken).sessionId;
+    const secondSessionId = jwt.decode(secondToken).sessionId;
+    const payload = {
+      latitude: 30.7333,
+      longitude: 76.7794,
+      accuracy: 25,
+      source: "gps",
+      permissionStatus: "granted",
+      capturedAt: new Date().toISOString(),
+      // Server intentionally ignores any client-supplied place names.
+      city: "Spoofed City",
+      sessionId: secondSessionId,
+    };
+
+    const unauthenticated = await request(env.app)
+      .post("/api/v1/auth/sessions/location")
+      .send(payload);
+    assert.equal(unauthenticated.status, 401);
+
+    const invalid = await request(env.app)
+      .post("/api/v1/auth/sessions/location")
+      .set("Authorization", `Bearer ${firstToken}`)
+      .send({ ...payload, latitude: 91 });
+    assert.equal(invalid.status, 400);
+
+    const updated = await request(env.app)
+      .post("/api/v1/auth/sessions/location")
+      .set("Authorization", `Bearer ${firstToken}`)
+      .send(payload);
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.data.location.location, "Chandigarh, India");
+    assert.equal(updated.body.data.location.source, "gps");
+    assert.equal("latitude" in updated.body.data.location, false);
+    assert.equal("longitude" in updated.body.data.location, false);
+
+    const firstRecord = await Session.findById(firstSessionId).lean();
+    const secondRecord = await Session.findById(secondSessionId).lean();
+    assert.equal(firstRecord.locationMetadata.latitude, 30.7333);
+    assert.equal(firstRecord.locationMetadata.longitude, 76.7794);
+    assert.equal(firstRecord.locationMetadata.resolvedLocation, "Chandigarh, India");
+    assert.equal(secondRecord.locationMetadata, undefined);
+
+    const listed = await request(env.app)
+      .get("/api/v1/auth/sessions")
+      .set("Authorization", `Bearer ${secondToken}`);
+    assert.equal(listed.status, 200);
+    const firstListed = listed.body.data.sessions.find((item) => item.id === firstSessionId);
+    assert.equal(firstListed.location, "Chandigarh, India");
+    assert.equal(firstListed.locationSource, "gps");
+    assert.equal("latitude" in firstListed, false);
+    assert.equal("longitude" in firstListed, false);
+    assert.equal(listed.body.data.sessions.find((item) => item.id === secondSessionId).current, true);
+
+    await Session.updateOne(
+      { _id: firstSessionId },
+      {
+        $set: {
+          location: "Place name by OpenStreetMap contributors",
+          "locationMetadata.resolvedLocation": "Place name by OpenStreetMap contributors",
+        },
+      },
+    );
+    const staleLabelList = await request(env.app)
+      .get("/api/v1/auth/sessions")
+      .set("Authorization", `Bearer ${secondToken}`);
+    const staleLabel = staleLabelList.body.data.sessions.find(
+      (item) => item.id === firstSessionId,
+    );
+    assert.equal(staleLabel.location, "Location unavailable");
+    assert.equal(staleLabel.locationSource, "unavailable");
   });
 
   it("3. Preserves device metadata and resolved location across token refresh and password change", async () => {

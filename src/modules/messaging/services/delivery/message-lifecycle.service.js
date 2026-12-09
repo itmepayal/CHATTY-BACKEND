@@ -8,6 +8,10 @@ import {
   toObjectId,
 } from "../../../../shared/utils/object-id.util.js";
 import { assertCanMessage } from "../../utils/chat-guard.js";
+import {
+  isBlocked,
+  getBlockedContextForViewer,
+} from "../../../privacy/services/block.service.js";
 import { assertE2EEReady } from "../core/message.service.js";
 import {
   parseBool,
@@ -458,6 +462,12 @@ export const getStarredMessages = async (userId, chatUserId) => {
   };
 
   if (chatUserId && isValidObjectId(chatUserId)) {
+    if (await isBlocked(userId, chatUserId)) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        "Cannot access starred messages for this user.",
+      );
+    }
     const cId = toObjectId(chatUserId);
     const uId = toObjectId(userId);
     query.$or = [
@@ -466,12 +476,23 @@ export const getStarredMessages = async (userId, chatUserId) => {
     ];
   }
 
-  const messages = await Message.find(query)
-    .populate("replyTo", REPLY_SELECT)
-    .sort({ createdAt: -1 })
-    .lean();
+  const [messages, blockedContext] = await Promise.all([
+    Message.find(query)
+      .populate("replyTo", REPLY_SELECT)
+      .sort({ createdAt: -1 })
+      .lean(),
+    getBlockedContextForViewer(userId),
+  ]);
 
-  return messages.map(formatMessage);
+  const userStr = String(userId);
+  const filtered = messages.filter((m) => {
+    const sender = String(m.senderId);
+    const receiver = String(m.receiverId);
+    const peerId = sender === userStr ? receiver : sender;
+    return !blockedContext.isBlockedWith(peerId);
+  });
+
+  return filtered.map(formatMessage);
 };
 
 const messageLifecycleService = {

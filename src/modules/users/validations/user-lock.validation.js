@@ -17,7 +17,7 @@ export const verifyLockPinSchema = z.object({
 
 export const setupLockPinSchema = z.object({
   pin: pinStringSchema,
-  timeout: z.enum(["immediately", "1m", "5m", "15m", "1h"]).optional(),
+  timeout: z.enum(["immediately", "30s", "1m", "5m", "15m", "1h"]).optional(),
   scope: z.enum(["app", "chat"]).optional(),
   deviceId: deviceIdSchema,
   platform: platformSchema,

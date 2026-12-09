@@ -1,11 +1,12 @@
 import express from "express";
 import * as advancedController from "../controllers/advanced-messaging.controller.js";
 import authMiddleware from "../../../middlewares/auth.middleware.js";
+import { requireTrustedDevice } from "../../../middlewares/device-trust.middleware.js";
 import { sendMessageLimiter, reactLimiter } from "../../../middlewares/rateLimit/index.js";
 
 const router = express.Router();
 
-router.use(authMiddleware);
+router.use(authMiddleware, requireTrustedDevice);
 
 // Advanced Messaging: Polls
 router.post("/polls", sendMessageLimiter, advancedController.createPoll);

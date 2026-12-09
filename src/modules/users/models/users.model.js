@@ -172,6 +172,18 @@ const UserSchema = new mongoose.Schema(
       select: false,
     },
 
+    initialTrustedDeviceId: {
+      type: String,
+      default: null,
+      select: false,
+    },
+
+    initialTrustedSessionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+      select: false,
+    },
+
     passwordResetToken: {
       type: String,
       select: false,
@@ -311,6 +323,16 @@ const UserSchema = new mongoose.Schema(
       type: String,
       enum: ["public", "contacts", "private"],
       default: "public",
+    },
+
+    privacyVersion: {
+      type: Number,
+      default: 1,
+    },
+
+    privacyUpdatedAt: {
+      type: Date,
+      default: null,
     },
 
     status: {
@@ -459,7 +481,7 @@ const UserSchema = new mongoose.Schema(
 
     appLockTimeout: {
       type: String,
-      enum: ["immediately", "1m", "5m", "15m", "1h"],
+      enum: ["immediately", "30s", "1m", "5m", "15m", "1h"],
       default: "immediately",
     },
 
@@ -501,7 +523,7 @@ const UserSchema = new mongoose.Schema(
           enabled: { type: Boolean, default: false },
           timeout: {
             type: String,
-            enum: ["immediately", "1m", "5m", "15m", "1h"],
+            enum: ["immediately", "30s", "1m", "5m", "15m", "1h"],
             default: "immediately",
           },
           pinHash: { type: String, default: null },

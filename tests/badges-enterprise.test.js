@@ -18,19 +18,29 @@ import AdminAuditLog from "../src/modules/admin/audit/models/admin-audit-log.mod
 import Wallet from "../src/modules/gifts/models/wallet.model.js";
 import {
   ensureDefaultBadgesSeeded,
+  evaluateProfileCompletion,
+  recordDailyEngagement,
+  reconcileUserAchievements,
   trackActivity,
 } from "../src/modules/badges/services/achievement-engine.service.js";
 
-function waitSocketEvent(socket, event, timeoutMs = 4000) {
+function waitSocketEvent(socket, event, timeoutMsOrPredicate = 4000, maybePredicate = null) {
+  const predicate =
+    typeof timeoutMsOrPredicate === "function" ? timeoutMsOrPredicate : maybePredicate;
+  const timeoutMs =
+    typeof timeoutMsOrPredicate === "number" ? timeoutMsOrPredicate : 4000;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`Timeout waiting for socket event ${event}`)),
-      timeoutMs,
-    );
-    socket.once(event, (data) => {
+    const timer = setTimeout(() => {
+      socket.off(event, handler);
+      reject(new Error(`Timeout waiting for socket event ${event}`));
+    }, timeoutMs);
+    const handler = (data) => {
+      if (predicate && !predicate(data)) return;
       clearTimeout(timer);
+      socket.off(event, handler);
       resolve(data);
-    });
+    };
+    socket.on(event, handler);
   });
 }
 
@@ -695,5 +705,222 @@ test("Enterprise Super Admin Badge & Achievement Governance Suite", async (t) =>
       ),
       "legacy award should be populated with its badge definition",
     );
+  });
+
+  await t.test("Every seeded badge returns complete requirement metadata and progress breakdown across catalog, achievements, and detail endpoints", async () => {
+    // Track 12 messages for alice so chat_enthusiast (12/100) is in progress while first_message (1/1) is unlocked
+    await UserBadge.deleteOne({ userId: alice.user._id, badgeSlug: "chat_enthusiast" });
+    await UserBadge.deleteOne({ userId: alice.user._id, badgeSlug: "first_message" });
+    await trackActivity(alice.user._id, "messages_sent", 12, { setExact: true });
+
+    const catalogRes = await request(app)
+      .get("/api/v1/badges")
+      .set("Authorization", `Bearer ${alice.accessToken}`)
+      .expect(200);
+    const catalog = catalogRes.body.data.badges;
+    assert.ok(catalog.length >= 18);
+
+    for (const item of catalog) {
+      assert.ok(
+        typeof item.criteria?.description === "string" && item.criteria.description.trim().length > 0,
+        `Badge "${item.slug}" must have non-empty criteria.description`,
+      );
+      assert.ok(
+        typeof item.requirementDescription === "string" && item.requirementDescription.trim().length > 0,
+        `Badge "${item.slug}" must expose requirementDescription`,
+      );
+      assert.ok(item.requirementTarget >= 1, `Badge "${item.slug}" must expose requirementTarget`);
+      assert.ok(
+        typeof item.unlockCondition === "string" && item.unlockCondition.trim().length > 0,
+        `Badge "${item.slug}" must expose unlockCondition`,
+      );
+    }
+
+    const firstWordsDetail = await request(app)
+      .get("/api/v1/badges/first_message")
+      .set("Authorization", `Bearer ${alice.accessToken}`)
+      .expect(200);
+    const fw = firstWordsDetail.body.data;
+    assert.equal(fw.name, "First Words");
+    assert.equal(fw.isUnlocked, true);
+    assert.equal(fw.currentProgress, 1);
+    assert.equal(fw.targetProgress, 1);
+    assert.equal(fw.remainingProgress, 0);
+    assert.equal(fw.completionPercentage, 100);
+    assert.equal(fw.reward, 20);
+    assert.equal(fw.profileTitle, "New Voice");
+    assert.match(fw.requirementDescription, /first direct or group message/i);
+
+    const enthusiastDetail = await request(app)
+      .get("/api/v1/badges/chat_enthusiast")
+      .set("Authorization", `Bearer ${alice.accessToken}`)
+      .expect(200);
+    const ce = enthusiastDetail.body.data;
+    assert.equal(ce.isUnlocked, false);
+    assert.equal(ce.currentProgress, 12);
+    assert.equal(ce.targetProgress, 100);
+    assert.equal(ce.remainingProgress, 88);
+    assert.equal(ce.completionPercentage, 12);
+    assert.ok(ce.requirementDescription.includes("100"));
+  });
+
+  await t.test("5. 50+ catalog seeding idempotency, legacy isRevoked in achievements & featured, new triggers, reconciliation & featured socket sync", async () => {
+    // Re-running seed must be idempotent and retain >= 50 active badges
+    await ensureDefaultBadgesSeeded();
+    const catalogRes = await request(app)
+      .get("/api/v1/badges")
+      .set("Authorization", `Bearer ${david.accessToken}`)
+      .expect(200);
+    const catalog = catalogRes.body.data.badges;
+    assert.ok(catalog.length >= 50, `Expected >= 50 badges, got ${catalog.length}`);
+    for (const cat of [
+      "messaging",
+      "social",
+      "group",
+      "community",
+      "creator",
+      "engagement",
+      "activity",
+      "calling",
+      "profile",
+      "security",
+      "special_event",
+    ]) {
+      assert.ok(
+        catalog.some((b) => b.category === cat),
+        `Catalog must include category ${cat}`,
+      );
+    }
+    assert.ok(catalog.every((b) => typeof b.points === "number" && b.points > 0));
+
+    // Legacy UserBadge without isRevoked must appear in /badges/achievements and be selectable as featured
+    const firstCallBadge = await Badge.findOne({ slug: "first_call" }).lean();
+    assert.ok(firstCallBadge);
+    await UserBadge.collection.deleteOne({ userId: david.user._id, badgeSlug: "first_call" });
+    await UserBadge.collection.insertOne({
+      userId: david.user._id,
+      badgeId: firstCallBadge._id,
+      badgeSlug: firstCallBadge.slug,
+      unlockedAt: new Date(),
+      awardSource: "automatic",
+      isFeatured: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const achBefore = await request(app)
+      .get("/api/v1/badges/achievements")
+      .set("Authorization", `Bearer ${david.accessToken}`)
+      .expect(200);
+    const unlockedFirstCall = achBefore.body.data.achievements.find((a) => a.slug === "first_call");
+    assert.equal(unlockedFirstCall?.isUnlocked, true);
+    assert.ok(achBefore.body.data.stats.totalPoints >= firstCallBadge.points);
+
+    // Selecting legacy award as featured emits badge:featured:updated
+    const featuredEvtPromise = waitSocketEvent(david.socket, "badge:featured:updated");
+    await request(app)
+      .patch("/api/v1/badges/featured")
+      .set("Authorization", `Bearer ${david.accessToken}`)
+      .send({ badgeId: firstCallBadge._id })
+      .expect(200);
+    const featuredEvt = await featuredEvtPromise;
+    assert.equal(featuredEvt.featuredBadge?.slug, "first_call");
+
+    // Automatic triggers for security, daily streak & night owl
+    await trackActivity(david.user._id, "two_factor_enabled", 1, { absoluteValue: 1 });
+    await trackActivity(david.user._id, "privacy_configured", 1, { absoluteValue: 1 });
+    await recordDailyEngagement(david.user._id, new Date("2026-12-08T23:30:00.000Z"));
+    await recordDailyEngagement(david.user._id, new Date("2026-12-09T23:30:00.000Z"));
+    await evaluateProfileCompletion(david.user._id);
+
+    const davidBadges = await UserBadge.find({
+      userId: david.user._id,
+      $or: [{ isRevoked: false }, { isRevoked: { $exists: false } }],
+    }).lean();
+    const davidSlugs = new Set(davidBadges.map((b) => b.badgeSlug));
+    assert.ok(davidSlugs.has("security_conscious"), "2FA trigger should award security_conscious");
+    assert.ok(davidSlugs.has("privacy_protector"), "Privacy trigger should award privacy_protector");
+
+    // Reconciliation on user with zero activity does not grant false awards
+    await UserBadge.deleteMany({ userId: charlie.user._id, badgeSlug: "communication_master" });
+    await reconcileUserAchievements(charlie.user._id, { force: true });
+    const falseLegend = await UserBadge.findOne({
+      userId: charlie.user._id,
+      badgeSlug: "communication_master",
+    }).lean();
+    assert.equal(falseLegend, null);
+  });
+
+  await t.test("6. Real-time badge visibility synchronization broadcasts viewer-safe invalidation to authorized viewers and persists in MongoDB", async () => {
+    await User.updateMany(
+      { _id: { $in: [david.user._id, alice.user._id] } },
+      { $set: { blockedUsers: [] } },
+    );
+
+    // Invalid visibility value is rejected
+    await request(app)
+      .patch("/api/v1/badges/visibility")
+      .set("Authorization", `Bearer ${david.accessToken}`)
+      .send({ visibility: "everyone" })
+      .expect(400);
+
+    // Owner updates visibility to private -> owner receives policy, non-blocked viewer receives viewer-safe invalidation without leaking badgeVisibility
+    const ownerPrivateEvt = waitSocketEvent(
+      david.socket,
+      "badge:visibility:updated",
+      (p) => String(p?.userId) === String(david.user._id) && p?.badgeVisibility === "private",
+    );
+    const viewerPrivateEvt = waitSocketEvent(
+      alice.socket,
+      "badge:visibility-updated",
+      (p) => String(p?.userId) === String(david.user._id),
+    );
+
+    const hideRes = await request(app)
+      .patch("/api/v1/badges/visibility")
+      .set("Authorization", `Bearer ${david.accessToken}`)
+      .send({ visibility: "private" })
+      .expect(200);
+    assert.equal(hideRes.body.data.visibility, "private");
+
+    const [ownerEvt, viewerEvt] = await Promise.all([ownerPrivateEvt, viewerPrivateEvt]);
+    assert.equal(ownerEvt.badgeVisibility, "private");
+    assert.equal(viewerEvt.badgeVisibility, undefined);
+    assert.ok(viewerEvt.updatedAt);
+
+    // Non-owner sees hidden state; owner still sees own earned badges
+    const viewerHiddenRes = await request(app)
+      .get(`/api/v1/badges/user/${david.user._id}`)
+      .set("Authorization", `Bearer ${alice.accessToken}`)
+      .expect(200);
+    assert.equal(viewerHiddenRes.body.data.visibility, "hidden");
+    assert.deepEqual(viewerHiddenRes.body.data.badges, []);
+    assert.equal(viewerHiddenRes.body.data.featuredBadge, null);
+
+    const ownerStillHasRes = await request(app)
+      .get("/api/v1/badges/my")
+      .set("Authorization", `Bearer ${david.accessToken}`)
+      .expect(200);
+    assert.ok(ownerStillHasRes.body.data.badges.length >= 1);
+
+    // Owner restores visibility to public -> viewer receives update & sees badges again
+    const viewerPublicEvt = waitSocketEvent(
+      alice.socket,
+      "badge:visibility:updated",
+      (p) => String(p?.userId) === String(david.user._id),
+    );
+    await request(app)
+      .patch("/api/v1/badges/visibility")
+      .set("Authorization", `Bearer ${david.accessToken}`)
+      .send({ visibility: "public" })
+      .expect(200);
+    await viewerPublicEvt;
+
+    const viewerVisibleRes = await request(app)
+      .get(`/api/v1/badges/user/${david.user._id}`)
+      .set("Authorization", `Bearer ${alice.accessToken}`)
+      .expect(200);
+    assert.equal(viewerVisibleRes.body.data.visibility, "visible");
+    assert.ok(viewerVisibleRes.body.data.badges.length >= 1);
   });
 });

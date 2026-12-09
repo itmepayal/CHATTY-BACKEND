@@ -23,6 +23,10 @@ import * as contactRequestRepo from "../repositories/contact-request.repository.
 import ContactRequest, { CONTACT_REQUEST_STATUS } from "../models/contact-request.model.js";
 import * as contactEvents from "../events/contact.events.js";
 import { filterUsersForViewer } from "../../privacy/services/privacy-visibility.service.js";
+import {
+  isBlocked as isBlockedRelation,
+  getBlockedContextForViewer,
+} from "../../privacy/services/block.service.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
 import { NOTIFICATION_TYPES } from "../../notifications/models/notification.model.js";
 import * as userRepository from "../../users/repositories/user.repository.js";
@@ -123,14 +127,24 @@ export const getContacts = async (ownerId, query = {}) => {
   const { isPaginated, pageNum, limitNum, skip, search } =
     parsePagination(query);
 
+  const blockedContext = await getBlockedContextForViewer(ownerId);
+  const blockedIds = Array.from(
+    new Set([...blockedContext.blockedByMe, ...blockedContext.blockedMe]),
+  );
+
   const { rows, total } = await contactRepo.findContactsAggregation(ownerId, {
     skip,
     limitNum,
     isPaginated,
     search,
+    blockedUserIds: blockedIds,
   });
 
-  const validRows = rows.filter((r) => r?.contactDetails?._id);
+  const validRows = rows.filter(
+    (r) =>
+      r?.contactDetails?._id &&
+      !blockedContext.isBlockedWith(r.contactDetails._id),
+  );
 
   const safeUsers = await filterUsersForViewer(
     validRows.map((r) => r.contactDetails),
@@ -158,6 +172,13 @@ export const getContacts = async (ownerId, query = {}) => {
 export const getContactById = async (ownerId, contactId) => {
   assertValidObjectId(ownerId, CONTACT_ERROR_MESSAGES.OWNER_REQUIRED);
   assertValidObjectId(contactId, CONTACT_ERROR_MESSAGES.INVALID_USER_ID);
+
+  if (await isBlockedRelation(ownerId, contactId)) {
+    throw new ApiError(
+      StatusCodes.NOT_FOUND,
+      CONTACT_ERROR_MESSAGES.CONTACT_NOT_FOUND,
+    );
+  }
 
   const row = await contactRepo.findContactWithUser(ownerId, contactId);
   if (
@@ -247,6 +268,10 @@ export const getMutualContacts = async (userId, otherUserId) => {
   assertValidObjectId(otherUserId, CONTACT_ERROR_MESSAGES.INVALID_USER_ID);
 
   if (String(userId) === String(otherUserId)) return [];
+
+  if (await isBlockedRelation(userId, otherUserId)) {
+    return [];
+  }
 
   const otherUser = await contactRepo.findUserById(otherUserId);
   if (!otherUser || otherUser.status === USER_STATUS.SUSPENDED) {
@@ -408,20 +433,26 @@ export const searchUsers = async (currentUserId, rawQuery) => {
     return { users: [], message: CONTACT_ERROR_MESSAGES.SEARCH_MIN_LENGTH };
   }
 
-  const blockedList = await contactRepo.findUserBlockedList(currentUserId);
+  const blockedContext = await getBlockedContextForViewer(currentUserId);
+  const excludedBlockedIds = Array.from(
+    new Set([...blockedContext.blockedByMe, ...blockedContext.blockedMe]),
+  );
   const nameOrUsernameRegex = new RegExp(escapeRegex(q), "i");
   const exactEmail = q.toLowerCase();
 
   const users = await contactRepo.searchDiscoverableUsers({
     currentUserId,
-    blockedUserIds: blockedList,
+    blockedUserIds: excludedBlockedIds,
     nameOrUsernameRegex,
     exactEmail,
     limit: SEARCH_RESULT_LIMIT,
   });
 
+  const discoverableUsers = users.filter(
+    (u) => !blockedContext.isBlockedWith(u._id || u.id),
+  );
   const myContactIds = new Set(await contactRepo.findContactIds(currentUserId));
-  const safeUsers = await filterUsersForViewer(users, currentUserId);
+  const safeUsers = await filterUsersForViewer(discoverableUsers, currentUserId);
   const safeUserIds = safeUsers.map((u) => u._id || u.id);
 
   const activeRequests = await ContactRequest.find({
@@ -432,14 +463,11 @@ export const searchUsers = async (currentUserId, rawQuery) => {
     ],
   }).lean();
 
-  const me = await userRepository.findByIdLeanSelect(currentUserId, "blockedUsers");
-  const blockedSet = new Set((me?.blockedUsers || []).map(String));
-
   const resultUsers = await Promise.all(
     safeUsers.map(async (u) => {
       const uid = String(u._id || u.id);
       const isContact = myContactIds.has(uid);
-      const isBlocked = blockedSet.has(uid);
+      const isBlocked = blockedContext.isBlockedWith(uid);
 
       const sentReq = activeRequests.find(
         (r) => String(r.senderId) === String(currentUserId) && String(r.recipientId) === uid,
@@ -462,12 +490,15 @@ export const searchUsers = async (currentUserId, rawQuery) => {
         requestId = String(incomingReq._id);
       }
 
-      const mutualCount = (await contactRepo.findMutualContactIds(currentUserId, uid)).length;
+      const mutualCount = isBlocked
+        ? 0
+        : (await contactRepo.findMutualContactIds(currentUserId, uid)).length;
 
       return {
         ...u,
         isContact,
-        isBlocked,
+        isBlocked: blockedContext.blockedByMe.has(uid),
+        canAddContact: !isBlocked,
         relationship,
         requestId,
         mutualCount,
@@ -619,6 +650,8 @@ export const sendContactRequest = async (senderId, recipientId, note = "") => {
     createdAt: request.createdAt,
   });
 
+  trackActivity(recipientId, "connection_requests_received", 1);
+
   try {
     await notificationService.sendNotification({
       userId: recipientId,
@@ -643,6 +676,7 @@ export const sendContactRequest = async (senderId, recipientId, note = "") => {
 export const getContactRequests = async (userId) => {
   assertValidObjectId(userId, CONTACT_ERROR_MESSAGES.OWNER_REQUIRED);
 
+  const blockedContext = await getBlockedContextForViewer(userId);
   const [incoming, outgoing] = await Promise.all([
     contactRequestRepo.findIncomingRequests(userId),
     contactRequestRepo.findOutgoingRequests(userId),
@@ -651,6 +685,8 @@ export const getContactRequests = async (userId) => {
   const safeIncoming = [];
   for (const req of incoming) {
     if (!req.senderId) continue;
+    const senderId = String(req.senderId._id || req.senderId);
+    if (blockedContext.isBlockedWith(senderId)) continue;
     const [safeSender] = await filterUsersForViewer([req.senderId], userId);
     if (!safeSender) continue;
     const mutualCount = (
@@ -674,6 +710,8 @@ export const getContactRequests = async (userId) => {
   const safeOutgoing = [];
   for (const req of outgoing) {
     if (!req.recipientId) continue;
+    const recipientId = String(req.recipientId._id || req.recipientId);
+    if (blockedContext.isBlockedWith(recipientId)) continue;
     const [safeRecipient] = await filterUsersForViewer(
       [req.recipientId],
       userId,
@@ -726,6 +764,17 @@ export const acceptContactRequest = async (recipientId, requestId) => {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       `Contact request is already ${request.status}.`,
+    );
+  }
+
+  if (await isBlockedRelation(recipientId, request.senderId)) {
+    await contactRequestRepo.invalidateRequestsBetween(
+      recipientId,
+      request.senderId,
+    );
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      CONTACT_ERROR_MESSAGES.CANNOT_ADD_BLOCKED,
     );
   }
 
@@ -816,6 +865,17 @@ export const rejectContactRequest = async (recipientId, requestId) => {
     );
   }
 
+  if (await isBlockedRelation(recipientId, request.senderId)) {
+    await contactRequestRepo.invalidateRequestsBetween(
+      recipientId,
+      request.senderId,
+    );
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      CONTACT_ERROR_MESSAGES.CANNOT_ADD_BLOCKED,
+    );
+  }
+
   const resolvedReqId = request._id;
   await contactRequestRepo.updateRequestStatus(
     resolvedReqId,
@@ -876,6 +936,17 @@ export const cancelContactRequest = async (senderId, requestId) => {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       `Contact request is already ${request.status}.`,
+    );
+  }
+
+  if (await isBlockedRelation(recipientId, request.senderId)) {
+    await contactRequestRepo.invalidateRequestsBetween(
+      recipientId,
+      request.senderId,
+    );
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      CONTACT_ERROR_MESSAGES.CANNOT_ADD_BLOCKED,
     );
   }
 

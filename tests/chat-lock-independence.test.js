@@ -66,8 +66,9 @@ test("Chat Lock uses a separate PIN and remains independent of App Lock", async 
     .post("/api/v1/users/lock/setup")
     .set("Cookie", alice.cookies)
     .set("X-Device-Id", deviceId)
-    .send({ pin: "9876", scope: "app", deviceId });
+    .send({ pin: "9876", scope: "app", deviceId, timeout: "30s" });
   assert.equal(appSetup.status, 200, JSON.stringify(appSetup.body));
+  assert.equal(appSetup.body?.data?.appLockTimeout, "30s");
   const appRotate = await request(env.app)
     .post("/api/v1/users/lock/setup")
     .set("Cookie", alice.cookies)

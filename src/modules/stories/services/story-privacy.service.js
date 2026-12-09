@@ -1,5 +1,5 @@
-import User from "../../users/models/users.model.js";
 import Contact from "../../contacts/models/contact.model.js";
+import { isBlocked as isBlockedRelation } from "../../privacy/services/block.service.js";
 
 /**
  * Checks whether viewerId is authorized to view a specific story.
@@ -18,15 +18,8 @@ export const canUserViewStory = async (story, viewerId) => {
     return true;
   }
 
-  // Check if either user has blocked the other
-  const isBlocked = await User.exists({
-    $or: [
-      { _id: ownerIdStr, blockedUsers: viewerIdStr },
-      { _id: viewerIdStr, blockedUsers: ownerIdStr },
-    ],
-  });
-
-  if (isBlocked) {
+  // Check if either user has blocked the other via centralized block service
+  if (await isBlockedRelation(ownerIdStr, viewerIdStr)) {
     return false;
   }
 
@@ -52,6 +45,11 @@ export const canUserViewStory = async (story, viewerId) => {
     }
 
     case "excluded": {
+      const isAContact = await Contact.exists({
+        ownerId: ownerIdStr,
+        contactId: viewerIdStr,
+      });
+      if (!isAContact) return false;
       const excluded = Array.isArray(story.excludedViewers)
         ? story.excludedViewers.map((id) => String(id?._id || id))
         : [];

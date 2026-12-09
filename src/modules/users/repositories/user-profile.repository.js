@@ -4,7 +4,7 @@ import { toObjectId } from "../../../shared/utils/object-id.util.js";
 export const findProfileById = async (userId, options = {}) => {
   const projection =
     options.projection ||
-    "_id fullName username email avatar phone gender dob location website bio status isOnline lastSeen createdAt";
+    "_id fullName username email avatar phone gender dob location website bio customStatus timezone status isOnline lastSeen createdAt";
 
   const query = User.findById(toObjectId(userId)).select(projection);
 

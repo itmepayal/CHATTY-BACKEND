@@ -20,7 +20,7 @@ import {
 } from "../../messaging/utils/e2ee.js";
 import { canViewSync } from "../../privacy/services/privacy-visibility.service.js";
 import { getBlockedByMe, getGroupAndMember } from "../helpers/group.member.helpers.js";
-import { getPrivacy } from "../../../infrastructure/socket/socket-state.js";
+import { getOrFetchPrivacy } from "../../../infrastructure/socket/socket-state.js";
 import { uploadAttachment } from "./group-media.service.js";
 import {
   canDeleteMessage,
@@ -36,7 +36,10 @@ import {
   EDIT_WINDOW_MS,
   GROUP_ERROR_MESSAGES,
 } from "../constants/index.js";
-import { trackActivity } from "../../badges/services/achievement-engine.service.js";
+import {
+  trackActivity,
+  recordDailyEngagement,
+} from "../../badges/services/achievement-engine.service.js";
 import { recordStickerUsage } from "../../stickers/services/sticker-marketplace.service.js";
 import { GROUP_SOCKET_EVENTS } from "../constants/group-events.constants.js";
 import {
@@ -118,7 +121,25 @@ export const getGroupMessagesList = async ({ group, member, me, query }) => {
     contactsWhoSavedMe.map((c) => String(c.ownerId)),
   );
 
-  const myReceipts = getPrivacy(String(me)).readReceipts !== false;
+  const uniqueReaderIds = new Set();
+  for (const m of msgs) {
+    if (Array.isArray(m.readBy)) {
+      for (const uId of m.readBy) {
+        uniqueReaderIds.add(String(uId?._id || uId));
+      }
+    }
+  }
+  const [myPrivacy, ...readerPrivs] = await Promise.all([
+    getOrFetchPrivacy(String(me)),
+    ...Array.from(uniqueReaderIds).map(async (uId) => [
+      uId,
+      await getOrFetchPrivacy(uId),
+    ]),
+  ]);
+  const myReceipts = myPrivacy?.readReceipts !== false;
+  const readerReceiptMap = new Map(
+    readerPrivs.map(([uId, p]) => [uId, p?.readReceipts !== false]),
+  );
 
   return msgs.reverse().map((m) => {
     const formatted = formatGroupMessage(m, me);
@@ -146,7 +167,7 @@ export const getGroupMessagesList = async ({ group, member, me, query }) => {
       formatted.readBy = [];
     } else {
       formatted.readBy = (formatted.readBy || []).filter(
-        (uId) => getPrivacy(String(uId)).readReceipts !== false,
+        (uId) => readerReceiptMap.get(String(uId)) !== false,
       );
     }
 
@@ -311,6 +332,22 @@ export const sendGroupMessageService = async ({ group, me, body, file }) => {
 
     // Trigger achievement activity & sticker usage in background
     trackActivity(me, "messages_sent", 1);
+    trackActivity(me, "group_messages_sent", 1);
+    recordDailyEngagement(me);
+    trackActivity(me, "groups_participated", 1, {
+      distinctKey: String(group._id),
+    });
+    if (group.groupType === "public" || group.visibility === "public") {
+      trackActivity(me, "community_contributions", 1);
+    }
+    if (
+      message.image?.url ||
+      message.file?.url ||
+      message.audio?.url ||
+      message.video?.url
+    ) {
+      trackActivity(me, "media_sent", 1);
+    }
     if (replyTo) {
       trackActivity(me, "replies_sent", 1);
     }
@@ -906,9 +943,18 @@ export const markGroupSeenService = async ({
       const visibleIds = [];
       const silentIds = [];
 
+      const uniqueSenderIds = [
+        ...new Set(unread.map((m) => String(m.senderId))),
+      ];
+      const senderPrivPairs = await Promise.all(
+        uniqueSenderIds.map(async (uId) => [uId, await getOrFetchPrivacy(uId)]),
+      );
+      const senderReceiptMap = new Map(
+        senderPrivPairs.map(([uId, p]) => [uId, (p || {}).readReceipts !== false]),
+      );
+
       for (const m of unread) {
-        const sPriv = getPrivacy(String(m.senderId)) || {};
-        if (sPriv.readReceipts !== false) {
+        if (senderReceiptMap.get(String(m.senderId)) !== false) {
           visibleIds.push(m._id);
         } else {
           silentIds.push(m._id);
@@ -1017,7 +1063,7 @@ export const toggleStarGroupMessageForRequest = async ({
 
 export const markGroupSeenForRequest = async ({ groupId, me }) => {
   const { group, member } = await getGroupAndMember(groupId, me);
-  const privacy = getPrivacy(String(me)) || {};
+  const privacy = (await getOrFetchPrivacy(String(me))) || {};
   const readReceipts = privacy.readReceipts !== false;
   return markGroupSeenService({ group, member, me, readReceipts });
 };

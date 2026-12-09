@@ -10,6 +10,7 @@ import { NotificationDeliveryLog } from "../models/notification-delivery-log.mod
 import { enqueuePushForNotification } from "./push-outbox.service.js";
 import User from "../../users/models/users.model.js";
 import { assertValidObjectId } from "../../../shared/utils/object-id.util.js";
+import { isBlocked } from "../../privacy/services/block.service.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { StatusCodes } from "http-status-codes";
 
@@ -304,9 +305,9 @@ export const dispatchNotificationWithOutcome = async ({
     const resolvedCategory =
       category || TYPE_CATEGORY_MAP[type] || "system";
 
-    // 1. Check user preferences, DND & active status
+    // 1. Check user preferences, DND, blocked status, locked chats & active status
     const user = await User.findById(recipientId)
-      .select("status notificationPreferences notificationSettings mutedChats")
+      .select("status notificationPreferences notificationSettings mutedChats blockedUsers lockedChats")
       .lean();
 
     if (!user) {
@@ -327,6 +328,47 @@ export const dispatchNotificationWithOutcome = async ({
       resolvedCategory === "security" ||
       type === "system_alert" ||
       type === "system_security_alert";
+
+    // Suppress notifications from mutually blocked users (except critical security alerts)
+    if (!isCritical && senderId) {
+      const blockedByRecipient = (user.blockedUsers || [])
+        .map(String)
+        .includes(String(senderId));
+      const blockedEither =
+        blockedByRecipient || (await isBlocked(recipientId, senderId));
+      if (blockedEither) {
+        return {
+          ok: false,
+          status: "suppressed",
+          suppressionReason: "blocked",
+          error: null,
+          socketDelivered: false,
+          payload: null,
+        };
+      }
+    }
+
+    const lockedSet = new Set((user.lockedChats || []).map(String));
+    const targetChatIds = [
+      data?.groupId,
+      data?.conversationId,
+      data?.peerId,
+      resolvedCategory === "message" ? senderId : null,
+    ]
+      .filter(Boolean)
+      .map(String);
+    const isTargetLocked =
+      !isCritical && targetChatIds.some((cid) => lockedSet.has(cid));
+
+    let effectiveTitle = title;
+    let effectiveBody = body;
+    let effectiveData = data;
+    if (isTargetLocked) {
+      effectiveTitle = "Chatty";
+      effectiveBody = "You have a new message";
+      const { senderName: _sn, groupName: _gn, ...restData } = data || {};
+      effectiveData = { ...restData, isLocked: true };
+    }
 
     // Non-critical notifications respect DND, quiet hours, and master switch
     if (!isCritical) {
@@ -444,9 +486,9 @@ export const dispatchNotificationWithOutcome = async ({
       senderId: senderId || undefined,
       category: resolvedCategory,
       type,
-      title,
-      body,
-      data,
+      title: effectiveTitle,
+      body: effectiveBody,
+      data: effectiveData,
       priority,
       broadcastId: broadcastId || undefined,
       deliveryStatus: socketDelivered ? "delivered" : "sent",
@@ -466,17 +508,20 @@ export const dispatchNotificationWithOutcome = async ({
     );
 
     const userSettings = user?.notificationSettings || {};
-    const privacyPref =
-      userSettings.previewPrivacy ||
-      (userSettings.showPreview === false ? "hidden" : "full");
-    const { title: finalTitle, body: finalBody } = applyPreviewPrivacy(
-      populated.title,
-      populated.body,
-      privacyPref,
-      populated.category,
-      populated.type,
-      populated.senderId?.fullName || "Someone",
-    );
+    const privacyPref = isTargetLocked
+      ? "hidden"
+      : userSettings.previewPrivacy ||
+        (userSettings.showPreview === false ? "hidden" : "full");
+    const { title: finalTitle, body: finalBody } = isTargetLocked
+      ? { title: effectiveTitle, body: effectiveBody }
+      : applyPreviewPrivacy(
+          populated.title,
+          populated.body,
+          privacyPref,
+          populated.category,
+          populated.type,
+          populated.senderId?.fullName || "Someone",
+        );
 
     const payload = {
       id: String(populated._id),
@@ -490,19 +535,21 @@ export const dispatchNotificationWithOutcome = async ({
       isRead: populated.isRead,
       deliveryStatus: populated.deliveryStatus,
       createdAt: populated.createdAt,
-      sender: populated.senderId
-        ? {
-            id: String(populated.senderId._id),
-            _id: populated.senderId._id,
-            fullName: populated.senderId.fullName,
-            username: populated.senderId.username,
-            avatar:
-              populated.senderId.avatar?.url ||
-              (typeof populated.senderId.avatar === "string"
-                ? populated.senderId.avatar
-                : populated.senderId.profilePic || ""),
-          }
-        : null,
+      sender: isTargetLocked
+        ? null
+        : populated.senderId
+          ? {
+              id: String(populated.senderId._id),
+              _id: populated.senderId._id,
+              fullName: populated.senderId.fullName,
+              username: populated.senderId.username,
+              avatar:
+                populated.senderId.avatar?.url ||
+                (typeof populated.senderId.avatar === "string"
+                  ? populated.senderId.avatar
+                  : populated.senderId.profilePic || ""),
+            }
+          : null,
     };
 
     // 4. Emit real-time events to user room

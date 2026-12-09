@@ -121,7 +121,7 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
     userRepository
       .find({ _id: { $in: targetUserIds } })
       .select(
-        "fullName email avatar bio lastSeen showOnlineStatus onlineStatusVisibility lastSeenVisibility profilePhotoVisibility aboutVisibility lastSeenExceptions profilePhotoExceptions aboutExceptions groupAddExceptions readReceipts typingIndicator +publicKey",
+        "fullName email avatar bio lastSeen showOnlineStatus onlineStatusVisibility lastSeenVisibility profilePhotoVisibility aboutVisibility groupAddPermission lastSeenExceptions profilePhotoExceptions aboutExceptions groupAddExceptions readReceipts typingIndicator +publicKey",
       )
       .lean(),
     userRepository
@@ -246,7 +246,7 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
         lastSeen: showLastSeen ? user.lastSeen || null : null,
         showOnlineStatus: showOnline,
         readReceipts: canReceipt,
-        typingIndicator: user.typingIndicator !== false,
+        typingIndicator: !isBlockedEither && user.typingIndicator !== false,
         isAboutRestricted: !showAbout,
         isPhotoRestricted: !showPhoto,
         isLastSeenRestricted: !showLastSeen,

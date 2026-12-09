@@ -65,7 +65,7 @@ export const findPendingForUser = async (userId, now = new Date()) => {
 export const approveRequestAtomic = async (
   requestId,
   userId,
-  { encryptedPayload, approverDeviceId },
+  { encryptedPayload, approverDeviceId, challengeNonce = null },
   now = new Date(),
 ) => {
   return DeviceLinkRequest.findOneAndUpdate(
@@ -80,6 +80,7 @@ export const approveRequestAtomic = async (
         status: "approved",
         encryptedPayload,
         approverDeviceId: String(approverDeviceId),
+        ...(challengeNonce ? { challengeNonce: String(challengeNonce) } : {}),
       },
     },
     { new: true, runValidators: true },
@@ -141,6 +142,39 @@ export const consumeApprovedPayloadAtomic = async (requestId, userId) => {
   ).lean();
 };
 
+export const completeRequestAtomic = async (requestId, userId, deviceId) => {
+  const now = new Date();
+  return DeviceLinkRequest.findOneAndUpdate(
+    {
+      requestId: String(requestId),
+      userId: toObjectId(userId),
+      deviceId: String(deviceId),
+      status: "approved",
+      completedAt: null,
+    },
+    {
+      $set: {
+        completedAt: now,
+        consumedAt: now,
+        challengeNonce: null,
+        encryptedPayload: null,
+      },
+    },
+    { new: true },
+  ).lean();
+};
+
+export const expirePendingRequestsForDevice = async (userId, deviceId) => {
+  return DeviceLinkRequest.updateMany(
+    {
+      userId: toObjectId(userId),
+      deviceId: String(deviceId),
+      status: "pending",
+    },
+    { $set: { status: "expired" } },
+  );
+};
+
 export const findExpiredPendingRequests = async (now = new Date()) => {
   return DeviceLinkRequest.find({
     status: "pending",
@@ -173,6 +207,8 @@ export default {
   denyRequestAtomic,
   markExpiredAtomic,
   consumeApprovedPayloadAtomic,
+  completeRequestAtomic,
+  expirePendingRequestsForDevice,
   findExpiredPendingRequests,
   expireStalePendingRequests,
   deleteRequestsForUser,

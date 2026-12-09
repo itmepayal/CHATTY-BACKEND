@@ -15,6 +15,7 @@ import {
   CONTACT_POPULATE_FIELDS,
   SEARCH_USER_FIELDS,
 } from "../../users/constants/user-fields.constants.js";
+import { isBlocked } from "../../privacy/services/block.service.js";
 
 export const findUserById = async (
   userId,
@@ -55,17 +56,8 @@ export const findUserBlockedList = async (userId, options = {}) => {
   return (doc?.blockedUsers || []).map(String);
 };
 
-export const isBlockedBidirectional = async (userA, userB, options = {}) => {
-  const query = User.exists({
-    $or: [
-      { _id: toObjectId(userA), blockedUsers: toObjectId(userB) },
-      { _id: toObjectId(userB), blockedUsers: toObjectId(userA) },
-    ],
-  });
-  if (options.session) query.session(options.session);
-  const found = await query;
-  return Boolean(found);
-};
+export const isBlockedBidirectional = async (userA, userB, options = {}) =>
+  isBlocked(userA, userB, options);
 
 export const findContact = async (ownerId, contactId, options = {}) => {
   const query = Contact.findOne({
@@ -97,9 +89,10 @@ export const findContactWithUser = async (ownerId, contactId, options = {}) => {
 
 export const findContactsAggregation = async (
   ownerId,
-  { skip = 0, limitNum = 20, isPaginated = false, search = "" } = {},
+  { skip = 0, limitNum = 20, isPaginated = false, search = "", blockedUserIds = [] } = {},
 ) => {
   const oId = toObjectId(ownerId);
+  const blockedOids = blockedUserIds.map(toObjectId);
   const matchStage = { ownerId: oId };
 
   const pipeline = [
@@ -116,6 +109,8 @@ export const findContactsAggregation = async (
     {
       $match: {
         "contactDetails.status": { $ne: USER_STATUS.SUSPENDED },
+        "contactDetails.blockedUsers": { $ne: oId },
+        ...(blockedOids.length ? { "contactDetails._id": { $nin: blockedOids } } : {}),
       },
     },
   ];
@@ -159,12 +154,17 @@ export const findContactsAggregation = async (
                 phone: "$contactDetails.phone",
                 isOnline: "$contactDetails.isOnline",
                 lastSeen: "$contactDetails.lastSeen",
+                showOnlineStatus: "$contactDetails.showOnlineStatus",
                 profilePhotoVisibility:
                   "$contactDetails.profilePhotoVisibility",
                 aboutVisibility: "$contactDetails.aboutVisibility",
                 onlineStatusVisibility:
                   "$contactDetails.onlineStatusVisibility",
                 lastSeenVisibility: "$contactDetails.lastSeenVisibility",
+                profilePhotoExceptions:
+                  "$contactDetails.profilePhotoExceptions",
+                aboutExceptions: "$contactDetails.aboutExceptions",
+                lastSeenExceptions: "$contactDetails.lastSeenExceptions",
                 status: "$contactDetails.status",
               },
             },
@@ -314,9 +314,11 @@ export const searchDiscoverableUsers = async (
   },
   options = {},
 ) => {
+  const currentUserOid = toObjectId(currentUserId);
   const blockedOids = blockedUserIds.map(toObjectId);
   const query = User.find({
-    _id: { $ne: toObjectId(currentUserId), $nin: blockedOids },
+    _id: { $ne: currentUserOid, $nin: blockedOids },
+    blockedUsers: { $ne: currentUserOid },
     status: { $ne: USER_STATUS.SUSPENDED },
     $or: [
       { fullName: nameOrUsernameRegex },

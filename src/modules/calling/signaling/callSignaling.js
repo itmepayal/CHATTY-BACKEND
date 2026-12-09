@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import User from "../../users/models/users.model.js";
 import Contact from "../../contacts/models/contact.model.js";
 import { assertCanMessage } from "../../messaging/utils/chat-guard.js";
+import { registerCallTerminationHook } from "../../privacy/services/block.service.js";
 import { safeHandler } from "../../../infrastructure/socket/socket-safe.js";
 import { socketLimiter } from "../../../infrastructure/socket/socket-rate-limit.js";
 import { SOCKET_RATE_LIMITS } from "../../../shared/constants/rate-limit.constants.js";
@@ -575,11 +576,38 @@ async function finishCall(
   }
 }
 
+export const terminateCallsBetweenUsers = async (io, userA, userB) => {
+  const a = String(userA || "");
+  const b = String(userB || "");
+  if (!a || !b || a === b) return 0;
+
+  const matchingCallIds = [];
+  for (const [callId, call] of calls.entries()) {
+    const cA = String(call.callerId);
+    const cB = String(call.receiverId);
+    if ((cA === a && cB === b) || (cA === b && cB === a)) {
+      matchingCallIds.push(callId);
+    }
+  }
+
+  for (const callId of matchingCallIds) {
+    await finishCall(io, callId, {
+      status: CALL_STATUS.ENDED,
+      endedBy: a,
+      endedByType: CALL_END_ACTOR_TYPE.USER,
+      reason: "blocked",
+    });
+  }
+
+  return matchingCallIds.length;
+};
+
 export function registerCallHandlers(
   io,
   socket,
   { isUserOnline, isBusy = () => false },
 ) {
+  registerCallTerminationHook((a, b) => terminateCallsBetweenUsers(io, a, b));
   const userId = socket.data?.userId ? String(socket.data.userId) : null;
   if (!userId) return;
 

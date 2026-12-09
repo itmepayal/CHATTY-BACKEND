@@ -70,6 +70,7 @@ export const approveLinkRequest = asyncHandler(async (req, res) => {
     {
       encryptedPayload: req.body.encryptedPayload,
       approverDeviceId: readCallerDeviceId(req),
+      callerSessionDeviceId: req.sessionDeviceId || null,
       callerSessionId: req.sessionId || null,
     },
   );
@@ -87,6 +88,7 @@ export const denyLinkRequest = asyncHandler(async (req, res) => {
     req.params.id,
     {
       approverDeviceId: readCallerDeviceId(req),
+      callerSessionDeviceId: req.sessionDeviceId || null,
       callerSessionId: req.sessionId || null,
     },
   );
@@ -95,6 +97,66 @@ export const denyLinkRequest = asyncHandler(async (req, res) => {
     StatusCodes.OK,
     data,
     "Device link request denied.",
+  ).send(res);
+});
+
+export const issueChallenge = asyncHandler(async (req, res) => {
+  const deviceId = readCallerDeviceId(req) || req.deviceId || null;
+  const data = await deviceLinkService.issueDevicePopChallenge(req.user._id, {
+    deviceId,
+    sessionId: req.sessionId || null,
+    purpose: req.body?.purpose || "device_verify",
+    requestId: req.body?.requestId || null,
+  });
+
+  return new ApiResponse(
+    StatusCodes.OK,
+    data,
+    "Cryptographic device challenge issued.",
+  ).send(res);
+});
+
+export const verifyPossession = asyncHandler(async (req, res) => {
+  const deviceId = readCallerDeviceId(req) || req.deviceId || null;
+  const data = await deviceLinkService.verifyDevicePossession(req.user._id, {
+    deviceId,
+    sessionId: req.sessionId || null,
+    challengeId: req.body.challengeId,
+    proofMac: req.body.proofMac,
+    callerSessionDeviceTrustStatus: req.sessionDeviceTrustStatus || null,
+  });
+
+  return new ApiResponse(
+    StatusCodes.OK,
+    data,
+    "Device possession verified.",
+  ).send(res);
+});
+
+export const completeLinkRequest = asyncHandler(async (req, res) => {
+  const callerDeviceId = readCallerDeviceId(req) || req.deviceId || null;
+  const data = await deviceLinkService.completeLinkRequest(
+    req.user._id,
+    req.params.id,
+    {
+      callerDeviceId,
+      callerSessionId: req.sessionId || null,
+      challengeId: req.body.challengeId,
+      proofMac: req.body.proofMac,
+      challengeNonce: req.body.challengeNonce || null,
+      publicKey: req.body.publicKey || null,
+      deviceName: req.body.deviceName || null,
+      platform: req.body.platform || null,
+      keyAlgorithm: req.body.keyAlgorithm || null,
+      supportedProtocols: req.body.supportedProtocols || null,
+      userAgent: req.headers["user-agent"] || "",
+    },
+  );
+
+  return new ApiResponse(
+    StatusCodes.OK,
+    data,
+    "Device linking verified and completed.",
   ).send(res);
 });
 
@@ -132,7 +194,10 @@ export const deleteDevice = asyncHandler(async (req, res) => {
   const data = await deviceLinkService.removeDevice(
     req.user._id,
     req.params.id,
-    { callerSessionId: req.sessionId || null },
+    {
+      callerSessionId: req.sessionId || null,
+      callerDeviceId: readCallerDeviceId(req) || req.deviceId || null,
+    },
   );
 
   return new ApiResponse(
@@ -148,6 +213,9 @@ export default {
   getLinkRequestStatus,
   approveLinkRequest,
   denyLinkRequest,
+  completeLinkRequest,
+  issueChallenge,
+  verifyPossession,
   cancelLinkRequest,
   getDevices,
   deleteDevice,

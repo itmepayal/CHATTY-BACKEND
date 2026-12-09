@@ -5,6 +5,7 @@ import Transaction from "../models/transaction.model.js";
 import UserGift from "../models/user-gift.model.js";
 import User from "../../users/models/users.model.js";
 import Group from "../../groups/models/group.model.js";
+import Message from "../../messaging/models/message.model.js";
 import { sendMessage as sendMessageService } from "../../messaging/services/sending/message-send.service.js";
 import { sendGroupMessageService } from "../../groups/services/group-message.service.js";
 import * as walletService from "./wallet.service.js";
@@ -16,10 +17,40 @@ import ApiError from "../../../shared/errors/api-error.js";
 import { StatusCodes } from "http-status-codes";
 import { trackActivity } from "../../badges/services/achievement-engine.service.js";
 
+const inFlightGiftSends = new Map();
+
 /**
  * Executes an atomic, safe virtual gift transaction across 1:1 or group chats.
  */
-export const sendGift = async ({
+export const sendGift = async (params) => {
+  const { senderId, idempotencyKey } = params;
+  const normalizedKey =
+    typeof idempotencyKey === "string" && idempotencyKey.trim()
+      ? idempotencyKey.trim()
+      : null;
+
+  if (!senderId || !normalizedKey) {
+    return executeSendGift({ ...params, idempotencyKey: normalizedKey });
+  }
+
+  const lockKey = `${String(senderId)}:${normalizedKey}`;
+  if (inFlightGiftSends.has(lockKey)) {
+    const firstResult = await inFlightGiftSends.get(lockKey);
+    return {
+      ...firstResult,
+      isDuplicate: true,
+      message: "Gift already processed.",
+    };
+  }
+
+  const execution = executeSendGift({ ...params, idempotencyKey: normalizedKey }).finally(() => {
+    inFlightGiftSends.delete(lockKey);
+  });
+  inFlightGiftSends.set(lockKey, execution);
+  return execution;
+};
+
+const executeSendGift = async ({
   senderId,
   recipientId = null,
   groupId = null,
@@ -51,21 +82,37 @@ export const sendGift = async ({
     );
   }
 
-  const sender = await User.findById(senderId).select("fullName username avatar").lean();
+  const sender = await User.findById(senderId).select("fullName username avatar blockedUsers").lean();
   if (!sender) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Sender account not found.");
   }
 
   // 2. Idempotency protection check
   if (idempotencyKey) {
-    const existingTx = await Transaction.findOne({ idempotencyKey }).lean();
+    const existingTx = await Transaction.findOne({
+      userId: senderId,
+      idempotencyKey,
+    }).lean();
     if (existingTx) {
       const senderWallet = await walletService.getOrCreateWallet(senderId);
       return {
         isDuplicate: true,
+        success: true,
         message: "Gift already processed.",
-        transaction: existingTx,
+        gift: {
+          id: String(existingTx.giftId || gift._id),
+          name: existingTx.giftName || gift.name,
+          slug: gift.slug,
+          icon: existingTx.giftIcon || gift.icon,
+          image: existingTx.giftImage || gift.image,
+          coinPrice: existingTx.amount ?? gift.coinPrice,
+          rarity: gift.rarity,
+          category: gift.category,
+        },
+        transaction: walletService.formatTransaction(existingTx),
         wallet: senderWallet,
+        senderBalance: senderWallet.balance,
+        isGroup: existingTx.chatType === "group",
       };
     }
   }
@@ -139,6 +186,8 @@ export const sendGift = async ({
 
   // 4. Atomic Balance Deduction on Sender Wallet with Compensation Rollback
   let updatedSenderWallet = null;
+  let updatedRecipientWallet = null;
+  let recipientTx = null;
   let coinsDeducted = false;
 
   try {
@@ -150,16 +199,33 @@ export const sendGift = async ({
 
     // 5. Credit Recipient Wallet (if 1:1 direct)
     if (recipientId) {
-      await walletService.creditCoins({
+      updatedRecipientWallet = await walletService.creditCoins({
         userId: recipientId,
         amount: gift.coinPrice,
         type: "gift_received",
+        giftId: gift._id,
+        giftName: gift.name,
+        giftIcon: gift.icon,
+        giftImage: gift.image,
+        senderId,
+        recipientId,
+        chatType,
+        targetId: String(recipientId),
+        emitRealtime: false,
         metadata: {
           giftId: String(gift._id),
           giftName: gift.name,
           senderId: String(senderId),
         },
       });
+      recipientTx = await Transaction.findOne({
+        userId: recipientId,
+        type: "gift_received",
+        giftId: gift._id,
+        senderId,
+      })
+        .sort({ createdAt: -1 })
+        .lean();
     }
 
     // 6. Record Transaction for Sender
@@ -294,17 +360,40 @@ export const sendGift = async ({
 
     const messagePayload =
       messageResult?.reply || messageResult?.payload || messageResult;
+    const msgObjId = messagePayload?._id || messagePayload?.id || null;
+    if (msgObjId && tx?._id) {
+      void Transaction.updateOne({ _id: tx._id }, { $set: { messageId: msgObjId } }).catch(() => {});
+      if (userGiftDoc?._id) {
+        void UserGift.updateOne({ _id: userGiftDoc._id }, { $set: { messageId: msgObjId } }).catch(() => {});
+      }
+    }
 
     // 10. Real-time Socket.IO Broadcasts & Wallet Synchronization
     trackActivity(senderId, "gifts_sent", 1);
-    io.to(String(senderId)).emit("gift:wallet:updated", {
-      balance: updatedSenderWallet.balance,
-      totalSpent: updatedSenderWallet.totalSpent,
-      totalReceived: updatedSenderWallet.totalReceived,
+    const formattedSenderTx = walletService.formatTransaction(tx);
+    walletService.emitWalletSync(senderId, updatedSenderWallet, tx);
+    io.to(String(senderId)).emit("gift:sent", {
+      gift: giftPayload,
+      message: messagePayload,
+      transaction: formattedSenderTx,
+      wallet: {
+        balance: updatedSenderWallet.balance,
+        availableBalance: updatedSenderWallet.balance,
+        totalSpent: updatedSenderWallet.totalSpent,
+        totalReceived: updatedSenderWallet.totalReceived,
+        currency: "Coins",
+      },
     });
 
     if (recipientId) {
-      io.to(String(recipientId)).emit("message:gift:received", {
+      if (updatedRecipientWallet) {
+        walletService.emitWalletSync(
+          recipientId,
+          updatedRecipientWallet,
+          recipientTx,
+        );
+      }
+      const recipientGiftEvent = {
         gift: giftPayload,
         message: messagePayload,
         sender: {
@@ -313,7 +402,9 @@ export const sendGift = async ({
           username: sender.username,
           avatar: sender.avatar?.url || "",
         },
-      });
+      };
+      io.to(String(recipientId)).emit("message:gift:received", recipientGiftEvent);
+      io.to(String(recipientId)).emit("gift:received", recipientGiftEvent);
 
       // Persistent and Push Notification
       notificationService
@@ -349,7 +440,7 @@ export const sendGift = async ({
         .filter((uid) => uid && String(uid) !== String(senderId));
 
       for (const uid of otherMembers) {
-        io.to(String(uid)).emit("message:gift:received", {
+        const groupGiftEvent = {
           gift: giftPayload,
           message: messagePayload,
           sender: {
@@ -359,7 +450,9 @@ export const sendGift = async ({
             avatar: sender.avatar?.url || "",
           },
           groupId: String(groupDoc._id),
-        });
+        };
+        io.to(String(uid)).emit("message:gift:received", groupGiftEvent);
+        io.to(String(uid)).emit("gift:received", groupGiftEvent);
 
         notificationService
           .dispatchNotification({
@@ -389,11 +482,13 @@ export const sendGift = async ({
       gift: giftPayload,
       wallet: {
         balance: updatedSenderWallet.balance,
+        availableBalance: updatedSenderWallet.balance,
         totalSpent: updatedSenderWallet.totalSpent,
         totalReceived: updatedSenderWallet.totalReceived,
+        currency: "Coins",
       },
       senderBalance: updatedSenderWallet.balance,
-      transaction: tx,
+      transaction: formattedSenderTx,
       message: messagePayload,
       userGift: userGiftDoc,
       isGroup: chatType === "group",

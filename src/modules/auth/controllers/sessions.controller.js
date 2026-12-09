@@ -16,6 +16,19 @@ export const listSessions = asyncHandler(async (req, res) => {
   ).send(res);
 });
 
+export const updateCurrentSessionLocation = asyncHandler(async (req, res) => {
+  const location = await sessionService.updateCurrentSessionLocation({
+    userId: req.user._id,
+    sessionId: req.sessionId,
+    payload: req.body,
+  });
+  return new ApiResponse(
+    StatusCodes.OK,
+    { location },
+    "Current session location updated.",
+  ).send(res);
+});
+
 export const revokeSession = asyncHandler(async (req, res) => {
   await sessionService.revokeUserSession({
     userId: req.user._id,
@@ -44,6 +57,7 @@ export const revokeOtherSessions = asyncHandler(async (req, res) => {
 
 const sessionController = {
   listSessions,
+  updateCurrentSessionLocation,
   revokeSession,
   revokeOtherSessions,
 };

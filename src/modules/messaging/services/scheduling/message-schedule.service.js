@@ -211,6 +211,12 @@ export const scheduleMessage = async (
 };
 
 export const getScheduled = async (userId, { to, groupId, type } = {}) => {
+  const { getOrFetchPrivacy } = await import(
+    "../../../../infrastructure/socket/socket-state.js"
+  );
+  const privacy = await getOrFetchPrivacy(String(userId));
+  const lockedSet = new Set((privacy?.lockedChats || []).map(String));
+
   const filter = {
     senderId: userId,
     status: { $in: ["pending", "scheduled"] },
@@ -226,8 +232,15 @@ export const getScheduled = async (userId, { to, groupId, type } = {}) => {
   }
 
   const list = await scheduledMessageRepository.findSorted(filter);
+  const safeList = (list || []).filter((item) => {
+    const rid = item.receiverId ? String(item.receiverId?._id || item.receiverId) : null;
+    const gid = item.groupId ? String(item.groupId?._id || item.groupId) : null;
+    if (rid && lockedSet.has(rid)) return false;
+    if (gid && lockedSet.has(gid)) return false;
+    return true;
+  });
 
-  return { list, message: "Scheduled messages." };
+  return { list: safeList, message: "Scheduled messages." };
 };
 
 export const updateScheduled = async (

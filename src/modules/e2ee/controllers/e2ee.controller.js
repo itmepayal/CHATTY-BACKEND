@@ -13,10 +13,20 @@ export const getStatus = asyncHandler(async (req, res) => {
 });
 
 export const registerKeys = asyncHandler(async (req, res) => {
+  const rawHeaderDeviceId = req.headers?.["x-device-id"];
+  const callerHeaderDeviceId =
+    typeof rawHeaderDeviceId === "string" &&
+    rawHeaderDeviceId.trim() &&
+    rawHeaderDeviceId.trim() !== "device-session-fallback"
+      ? rawHeaderDeviceId.trim().slice(0, 128)
+      : null;
   const data = await e2eeService.registerKeys(req.user._id, {
     ...req.body,
     sessionId: req.sessionId || null,
     userAgent: req.headers["user-agent"] || "",
+    callerDeviceId: req.deviceId || null,
+    callerHeaderDeviceId,
+    callerSessionDeviceTrustStatus: req.deviceTrustStatus || req.sessionDeviceTrustStatus || null,
   });
   const status = data.duplicate ? StatusCodes.OK : StatusCodes.CREATED;
   return new ApiResponse(
@@ -81,10 +91,20 @@ export const getPublicKeysBatch = asyncHandler(async (req, res) => {
 });
 
 export const registerDevice = asyncHandler(async (req, res) => {
+  const rawHeaderDeviceId = req.headers?.["x-device-id"];
+  const callerHeaderDeviceId =
+    typeof rawHeaderDeviceId === "string" &&
+    rawHeaderDeviceId.trim() &&
+    rawHeaderDeviceId.trim() !== "device-session-fallback"
+      ? rawHeaderDeviceId.trim().slice(0, 128)
+      : null;
   const data = await e2eeService.registerDevice(req.user._id, {
     ...req.body,
     sessionId: req.sessionId || null,
     userAgent: req.headers["user-agent"] || "",
+    callerSessionDeviceId: req.sessionDeviceId || null,
+    callerHeaderDeviceId,
+    callerSessionDeviceTrustStatus: req.deviceTrustStatus || req.sessionDeviceTrustStatus || null,
   });
   return new ApiResponse(
     StatusCodes.CREATED,
@@ -129,7 +149,10 @@ export const revokeDevice = asyncHandler(async (req, res) => {
   const data = await e2eeService.revokeDevice(
     req.user._id,
     req.params.deviceId,
-    { callerSessionId: req.sessionId || null },
+    {
+      callerSessionId: req.sessionId || null,
+      callerDeviceId: req.deviceId || null,
+    },
   );
   return new ApiResponse(
     StatusCodes.OK,
@@ -214,6 +237,46 @@ export const cancelDeviceLink = asyncHandler(async (req, res) => {
   ).send(res);
 });
 
+export const beginRecovery = asyncHandler(async (req, res) => {
+  const deviceId =
+    req.body?.deviceId ||
+    req.headers?.["x-device-id"] ||
+    req.deviceId ||
+    null;
+  const data = await e2eeService.beginRecoveryVerification(req.user._id, {
+    deviceId,
+    sessionId: req.sessionId || null,
+  });
+  return new ApiResponse(
+    StatusCodes.OK,
+    data,
+    "Recovery challenge issued.",
+  ).send(res);
+});
+
+export const completeRecovery = asyncHandler(async (req, res) => {
+  const deviceId =
+    req.body?.deviceId ||
+    req.headers?.["x-device-id"] ||
+    req.deviceId ||
+    null;
+  const data = await e2eeService.completeRecoveryVerification(req.user._id, {
+    deviceId,
+    sessionId: req.sessionId || null,
+    challengeId: req.body.challengeId,
+    proofMac: req.body.proofMac,
+    publicKey: req.body.publicKey || null,
+    deviceName: req.body.deviceName || null,
+    platform: req.body.platform || "unknown",
+    userAgent: req.headers["user-agent"] || "",
+  });
+  return new ApiResponse(
+    StatusCodes.OK,
+    data,
+    "Device recovery verification completed.",
+  ).send(res);
+});
+
 const e2eeController = {
   getStatus,
   registerKeys,
@@ -230,6 +293,8 @@ const e2eeController = {
   renameDevice,
   rotateDeviceKey,
   getDevicesPublicKeys,
+  beginRecovery,
+  completeRecovery,
   requestDeviceLink,
   getDeviceLinkStatus,
   lookupPendingLinkSession,

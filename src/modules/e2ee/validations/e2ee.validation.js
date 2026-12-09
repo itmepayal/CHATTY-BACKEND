@@ -266,3 +266,16 @@ export const rotateDeviceSchema = z.object({
   mlsSignatureKey: z.string().trim().max(4096).nullable().optional(),
   mlsCiphersuite: z.number().int().min(1).max(65535).nullable().optional(),
 });
+
+export const beginRecoverySchema = z.object({
+  deviceId: validDeviceIdSchema.optional(),
+});
+
+export const completeRecoverySchema = z.object({
+  deviceId: validDeviceIdSchema.optional(),
+  challengeId: z.string().trim().min(1).max(128),
+  proofMac: z.string().trim().min(16).max(512),
+  publicKey: publicKeySchema.optional(),
+  deviceName: z.string().trim().max(100).optional(),
+  platform: z.enum(["web", "android", "ios", "desktop", "unknown"]).optional(),
+});

@@ -1,10 +1,11 @@
 import { Router } from "express";
 import authMiddleware from "../../../middlewares/auth.middleware.js";
+import { requireTrustedDevice } from "../../../middlewares/device-trust.middleware.js";
 import * as savedMessageController from "../controllers/saved-message.controller.js";
 
 const router = Router();
 
-router.use(authMiddleware);
+router.use(authMiddleware, requireTrustedDevice);
 
 router
   .route("/")

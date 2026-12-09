@@ -4,6 +4,7 @@ import {
   findOwnedSession,
   findActiveSessionsForUser,
   revokeOtherActiveSessions,
+  updateCurrentSessionLocation as updateCurrentSessionLocationRecord,
 } from "../repositories/session.repository.js";
 import {
   resolveDeviceMetadata,
@@ -13,6 +14,10 @@ import {
   LOCATION_UNAVAILABLE,
   resolveIpLocation,
 } from "../../../shared/utils/ip-geolocation.js";
+import {
+  normalizeLocationLabel,
+  resolveCoordinateLocation,
+} from "../../../shared/utils/reverse-geolocation.js";
 import { sendLoginAlertEmail } from "../../../infrastructure/email/email-service.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { StatusCodes } from "http-status-codes";
@@ -25,6 +30,8 @@ import {
 import { formatDistanceToNow } from "../../../shared/utils/time-utils.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
 import { revokePushEndpointsByDevice } from "../../notifications/services/push-outbox.service.js";
+import * as deviceKeyRepository from "../../e2ee/repositories/device-key.repository.js";
+import * as userKeyRepository from "../../users/repositories/user-key.repository.js";
 
 export const createLoginSession = async (
   user,
@@ -32,11 +39,50 @@ export const createLoginSession = async (
     userAgent,
     ip,
     clientDevice = null,
+    deviceId = null,
     mfaVerifiedAt = null,
     adminAuthorizationVersion = null,
   } = {},
 ) => {
   const deviceInfo = resolveDeviceMetadata({ userAgent, clientDevice });
+  const rawDevId =
+    deviceId ||
+    clientDevice?.deviceId ||
+    deviceInfo?.deviceId ||
+    null;
+  const cleanDeviceId =
+    typeof rawDevId === "string" &&
+    rawDevId.trim() &&
+    rawDevId.trim() !== "device-session-fallback"
+      ? rawDevId.trim().slice(0, 128)
+      : null;
+
+  const [verifiedCount, revokedCount, existingDevice, e2eeStatus] =
+    await Promise.all([
+      deviceKeyRepository.countTrustedDevicesForUser(user._id),
+      deviceKeyRepository.countRevokedDevicesForUser(user._id),
+      cleanDeviceId
+        ? deviceKeyRepository.findDeviceByUserAndId(user._id, cleanDeviceId)
+        : Promise.resolve(null),
+      userKeyRepository.findE2EEStatus(user._id),
+    ]);
+
+  // Strict Trust Policy:
+  // - Never trust a device based only on username/password or claimed X-Device-Id!
+  // - Only the initial uninitialized account bootstrap (no verified devices, no revoked history,
+  //   no existing E2EE backup) starts verified as first device.
+  // - Returning Device A starts pending_verification on a fresh login until its local private key
+  //   completes cryptographic ECDH Proof-of-Possession (/devices/challenge + /devices/verify-possession).
+  // - Any new second device or previously revoked device starts strictly pending_verification.
+  const hasExistingAccountTrust =
+    verifiedCount > 0 ||
+    revokedCount > 0 ||
+    Boolean(e2eeStatus?.encryptedPrivateKey);
+
+  const initialSessionTrustStatus = hasExistingAccountTrust
+    ? "pending_verification"
+    : "verified";
+
   const rawIp = ip;
   const location = await resolveIpLocation(rawIp).catch(
     () => LOCATION_UNAVAILABLE,
@@ -46,6 +92,8 @@ export const createLoginSession = async (
   const session = await createSession({
     userId: user._id,
     device: deviceInfo,
+    deviceId: cleanDeviceId,
+    deviceTrustStatus: initialSessionTrustStatus,
     ip: maskedIp,
     location,
     ...(mfaVerifiedAt ? { mfaVerifiedAt } : {}),
@@ -53,6 +101,18 @@ export const createLoginSession = async (
       ? { adminAuthorizationVersion }
       : {}),
   });
+
+  if (cleanDeviceId && hasExistingAccountTrust && !existingDevice) {
+    await deviceKeyRepository
+      .upsertPendingDevice(user._id, {
+        deviceId: cleanDeviceId,
+        deviceName: deviceInfo.label || deviceInfo.deviceName || "New Device",
+        platform: deviceInfo.platform || "unknown",
+        sessionId: session._id,
+        userAgent,
+      })
+      .catch(() => {});
+  }
 
   const { accessToken, refreshToken } = await userRepository.generateUserTokens(
     user._id,
@@ -89,7 +149,15 @@ export const createLoginSession = async (
     })
     .catch(() => {});
 
-  return { accessToken, refreshToken, deviceInfo };
+  return {
+    accessToken,
+    refreshToken,
+    deviceInfo,
+    sessionId: String(session._id),
+    deviceTrustStatus: initialSessionTrustStatus,
+    deviceId: cleanDeviceId,
+    wasPreviouslyRevoked: Boolean(existingDevice?.isRevoked || existingDevice?.trustStatus === "revoked"),
+  };
 };
 
 const cleanDisplayField = (value, unknownPattern) => {
@@ -130,9 +198,20 @@ const formatSession = (session, currentSessionId) => {
       ? session.ip.trim()
       : null;
 
+  const locationMetadata = session.locationMetadata || null;
+  const resolvedGpsLocation = normalizeLocationLabel(
+    locationMetadata?.resolvedLocation,
+  );
+  const fallbackLocation = normalizeLocationLabel(session.location);
   const location =
-    cleanDisplayField(session.location, /^unknown(\s+location)?$/i) ||
+    resolvedGpsLocation ||
+    fallbackLocation ||
     LOCATION_UNAVAILABLE;
+  const locationSource = resolvedGpsLocation
+    ? locationMetadata.source
+    : location === LOCATION_UNAVAILABLE
+      ? "unavailable"
+      : "ip";
 
   return {
     id: session._id,
@@ -149,6 +228,12 @@ const formatSession = (session, currentSessionId) => {
     metadataAvailable: hasKnownDeviceData,
     ipAddress,
     location,
+    locationSource,
+    locationAccuracy: Number.isFinite(locationMetadata?.accuracy)
+      ? locationMetadata.accuracy
+      : null,
+    locationCapturedAt: locationMetadata?.capturedAt || null,
+    locationPermissionStatus: locationMetadata?.permissionStatus || null,
     lastActivity: session.lastActivity,
     createdAt: session.createdAt,
     lastActiveLabel: formatDistanceToNow(session.lastActivity),
@@ -162,6 +247,75 @@ export const listUserSessions = async ({ userId, currentSessionId }) => {
   const sessions = await findActiveSessionsForUser(userId);
 
   return sessions.map((session) => formatSession(session, currentSessionId));
+};
+
+export const updateCurrentSessionLocation = async ({
+  userId,
+  sessionId,
+  payload,
+}) => {
+  if (!sessionId) {
+    throw new ApiError(StatusCodes.UNAUTHORIZED, "Active session required.");
+  }
+
+  const { latitude, longitude, accuracy, source, capturedAt, permissionStatus } =
+    payload || {};
+  if (
+    typeof latitude !== "number" ||
+    !Number.isFinite(latitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    typeof longitude !== "number" ||
+    !Number.isFinite(longitude) ||
+    longitude < -180 ||
+    longitude > 180 ||
+    (accuracy !== undefined &&
+      (typeof accuracy !== "number" ||
+        !Number.isFinite(accuracy) ||
+        accuracy < 0 ||
+        accuracy > 100000)) ||
+    !["gps", "browser"].includes(source) ||
+    permissionStatus !== "granted"
+  ) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid location data.");
+  }
+
+  const capturedAtDate = new Date(capturedAt);
+  if (
+    !Number.isFinite(capturedAtDate.getTime()) ||
+    capturedAtDate.getTime() < Date.now() - 10 * 60 * 1000 ||
+    capturedAtDate.getTime() > Date.now() + 60 * 1000
+  ) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid location capture time.");
+  }
+
+  // Resolve the place from coordinates on the server; never accept a client label.
+  const resolvedLocation = await resolveCoordinateLocation(latitude, longitude);
+  const updated = await updateCurrentSessionLocationRecord({
+    userId,
+    sessionId,
+    location: {
+      latitude,
+      longitude,
+      accuracy,
+      source,
+      capturedAt: capturedAtDate,
+      permissionStatus,
+      resolvedLocation,
+    },
+  });
+  if (!updated) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Active session not found.");
+  }
+
+  return {
+    location: resolvedLocation || LOCATION_UNAVAILABLE,
+    source: resolvedLocation ? source : "unavailable",
+    accuracy: accuracy ?? null,
+    capturedAt: capturedAtDate,
+    permissionStatus,
+    attribution: resolvedLocation ? "© OpenStreetMap contributors" : null,
+  };
 };
 
 export const revokeUserSession = async ({ userId, sessionId }) => {

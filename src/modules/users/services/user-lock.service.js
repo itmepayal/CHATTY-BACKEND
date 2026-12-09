@@ -290,10 +290,14 @@ export const setupLockPin = async ({
   if (scope === "chat") {
     const nextEpoch = (user.chatLockEpoch || 0) + 1;
     await userRepository.findByIdAndUpdate(userId, {
-      chatLockPinHash: pinHash,
-      chatLockFailedAttempts: 0,
-      chatLockoutUntil: null,
-      chatLockEpoch: nextEpoch,
+      $set: {
+        chatLockPinHash: pinHash,
+        chatLockFailedAttempts: 0,
+        chatLockoutUntil: null,
+        chatLockEpoch: nextEpoch,
+        privacyUpdatedAt: new Date(),
+      },
+      $inc: { privacyVersion: 1 },
     });
     await refreshPrivacy(userId);
     return {
@@ -357,12 +361,16 @@ export const setupLockPin = async ({
   const nextEpoch = (user.lockEpoch || 0) + 1;
 
   await userRepository.findByIdAndUpdate(userId, {
-    appLockPinHash: pinHash,
-    appLockEnabled: false,
-    appLockTimeout: timeout,
-    lockFailedAttempts: 0,
-    lockoutUntil: null,
-    lockEpoch: nextEpoch,
+    $set: {
+      appLockPinHash: pinHash,
+      appLockEnabled: false,
+      appLockTimeout: timeout,
+      lockFailedAttempts: 0,
+      lockoutUntil: null,
+      lockEpoch: nextEpoch,
+      privacyUpdatedAt: new Date(),
+    },
+    $inc: { privacyVersion: 1 },
   });
 
   console.log(
@@ -481,11 +489,15 @@ export const disableLockPin = async ({
   const nextEpoch = (user.lockEpoch || 0) + 1;
 
   await userRepository.findByIdAndUpdate(userId, {
-    appLockEnabled: false,
-    appLockPinHash: null,
-    lockFailedAttempts: 0,
-    lockoutUntil: null,
-    lockEpoch: nextEpoch,
+    $set: {
+      appLockEnabled: false,
+      appLockPinHash: null,
+      lockFailedAttempts: 0,
+      lockoutUntil: null,
+      lockEpoch: nextEpoch,
+      privacyUpdatedAt: new Date(),
+    },
+    $inc: { privacyVersion: 1 },
   });
 
   console.log(

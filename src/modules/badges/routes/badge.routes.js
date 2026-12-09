@@ -37,6 +37,7 @@ router.get("/my", authMiddleware, badgeController.getMyBadges);
 router.get("/my/badges", authMiddleware, badgeController.getMyBadges);
 router.get("/achievements", authMiddleware, badgeController.getMyAchievements);
 router.get("/my/achievements", authMiddleware, badgeController.getMyAchievements);
+router.post("/reconcile", authMiddleware, badgeController.reconcileMyAchievements);
 router.get("/user/:userId", authMiddleware, badgeController.getUserBadges);
 
 // User badge personalization

@@ -8,6 +8,9 @@ export const BADGE_CATEGORIES = Object.freeze({
   GROUP: "group",
   ENGAGEMENT: "engagement",
   CREATOR: "creator",
+  CALLING: "calling",
+  PROFILE: "profile",
+  SECURITY: "security",
   PREMIUM: "premium",
   SPECIAL_EVENT: "special_event",
   OFFICIAL: "official",
@@ -36,9 +39,19 @@ export const BADGE_VISIBILITIES = Object.freeze({
   SECRET: "secret",
 });
 
+export const RARITY_POINTS = Object.freeze({
+  common: 10,
+  uncommon: 25,
+  rare: 50,
+  epic: 100,
+  legendary: 250,
+  mythic: 500,
+});
+
 export const RARITY_CONFIG = Object.freeze({
   common: {
     label: "Common",
+    points: 10,
     color: "#94a3b8",
     border: "border-slate-500/30",
     bg: "bg-slate-500/10",
@@ -47,6 +60,7 @@ export const RARITY_CONFIG = Object.freeze({
   },
   uncommon: {
     label: "Uncommon",
+    points: 25,
     color: "#22c55e",
     border: "border-emerald-500/30",
     bg: "bg-emerald-500/10",
@@ -55,6 +69,7 @@ export const RARITY_CONFIG = Object.freeze({
   },
   rare: {
     label: "Rare",
+    points: 50,
     color: "#0ea5e9",
     border: "border-sky-500/30",
     bg: "bg-sky-500/10",
@@ -63,6 +78,7 @@ export const RARITY_CONFIG = Object.freeze({
   },
   epic: {
     label: "Epic",
+    points: 100,
     color: "#a855f7",
     border: "border-purple-500/30",
     bg: "bg-purple-500/10",
@@ -71,6 +87,7 @@ export const RARITY_CONFIG = Object.freeze({
   },
   legendary: {
     label: "Legendary",
+    points: 250,
     color: "#f59e0b",
     border: "border-amber-500/30",
     bg: "bg-amber-500/10",
@@ -79,6 +96,7 @@ export const RARITY_CONFIG = Object.freeze({
   },
   mythic: {
     label: "Mythic",
+    points: 500,
     color: "#ec4899",
     border: "border-pink-500/40",
     bg: "bg-pink-500/15",
@@ -166,6 +184,11 @@ const BadgeSchema = new mongoose.Schema(
         default: "",
         trim: true,
       },
+    },
+    points: {
+      type: Number,
+      default: 10,
+      min: 0,
     },
     status: {
       type: String,
@@ -309,6 +332,18 @@ BadgeSchema.pre("validate", function (next) {
     this.criteria?.type === "admin_grant"
   ) {
     this.autoAwardEnabled = false;
+  }
+
+  if (
+    typeof this.points !== "number" ||
+    !Number.isFinite(this.points) ||
+    this.points < 0
+  ) {
+    this.points = RARITY_POINTS[this.rarity] ?? 10;
+  }
+
+  if (typeof this.points !== "number" || !Number.isFinite(this.points) || this.points < 0) {
+    this.points = RARITY_POINTS[this.rarity] ?? 10;
   }
 
   next();

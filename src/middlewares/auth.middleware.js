@@ -1,6 +1,7 @@
 import jwt from "jsonwebtoken";
 import User from "../modules/users/models/users.model.js";
 import Session from "../modules/auth/models/session.model.js";
+import DeviceKey from "../modules/e2ee/models/device-key.model.js";
 import ApiError from "../shared/errors/api-error.js";
 import { StatusCodes } from "http-status-codes";
 import {
@@ -31,23 +32,49 @@ const authMiddleware = async (req, res, next) => {
       throw error;
     }
 
+    const rawHeaderDeviceId = req.headers?.["x-device-id"];
+    const headerDeviceId =
+      typeof rawHeaderDeviceId === "string" &&
+      rawHeaderDeviceId.trim() &&
+      rawHeaderDeviceId.trim() !== "device-session-fallback"
+        ? rawHeaderDeviceId.trim().slice(0, 128)
+        : null;
+
+    let sessionDoc = null;
     if (decoded.sessionId) {
-      const session = await Session.findById(decoded.sessionId)
-        .select("revoked expiresAt userId")
+      sessionDoc = await Session.findById(decoded.sessionId)
+        .select("revoked expiresAt userId deviceId deviceTrustStatus")
         .lean();
 
-      if (!session || session.revoked || session.expiresAt < new Date()) {
+      if (
+        !sessionDoc ||
+        sessionDoc.revoked ||
+        sessionDoc.expiresAt < new Date()
+      ) {
         throw new ApiError(
           StatusCodes.UNAUTHORIZED,
           AUTH_MESSAGES.SESSION_REVOKED,
         );
       }
 
-      if (String(session.userId) !== String(decoded.id)) {
+      if (String(sessionDoc.userId) !== String(decoded.id)) {
         throw new ApiError(
           StatusCodes.UNAUTHORIZED,
           AUTH_MESSAGES.INVALID_SESSION,
         );
+      }
+
+      if (
+        sessionDoc.deviceId &&
+        headerDeviceId &&
+        String(sessionDoc.deviceId) !== String(headerDeviceId)
+      ) {
+        const err = new ApiError(
+          StatusCodes.FORBIDDEN,
+          "Session does not belong to this device.",
+        );
+        err.errorCode = "DEVICE_SESSION_MISMATCH";
+        throw err;
       }
 
       Session.updateOne(
@@ -57,6 +84,63 @@ const authMiddleware = async (req, res, next) => {
         },
         { $set: { lastActivity: new Date() } },
       ).catch(() => {});
+    }
+
+    const effectiveDeviceId = sessionDoc?.deviceId || headerDeviceId || null;
+    let resolvedTrustStatus = sessionDoc?.deviceTrustStatus || null;
+
+    if (sessionDoc?.deviceTrustStatus === "revoked") {
+      if (decoded.sessionId) {
+        await Session.updateOne(
+          { _id: decoded.sessionId, revoked: false },
+          { $set: { revoked: true, revokedAt: new Date() } },
+        ).catch(() => {});
+      }
+      const err = new ApiError(
+        StatusCodes.UNAUTHORIZED,
+        "This device was removed from your trusted devices. Sign back in to continue.",
+      );
+      err.errorCode = "DEVICE_REVOKED";
+      throw err;
+    }
+
+    if (effectiveDeviceId) {
+      const dev = await DeviceKey.findOne({
+        userId: decoded.id,
+        deviceId: effectiveDeviceId,
+      })
+        .select("isRevoked trusted trustStatus sessionId")
+        .lean();
+
+      if (dev?.isRevoked || dev?.trustStatus === "revoked") {
+        if (sessionDoc?.deviceTrustStatus !== "pending_verification") {
+          if (decoded.sessionId) {
+            await Session.updateOne(
+              { _id: decoded.sessionId, revoked: false },
+              {
+                $set: {
+                  revoked: true,
+                  revokedAt: new Date(),
+                  deviceTrustStatus: "revoked",
+                },
+              },
+            ).catch(() => {});
+          }
+          const err = new ApiError(
+            StatusCodes.UNAUTHORIZED,
+            "This device was removed from your trusted devices. Sign back in to continue.",
+          );
+          err.errorCode = "DEVICE_REVOKED";
+          throw err;
+        }
+        resolvedTrustStatus = "pending_verification";
+      } else if (sessionDoc?.deviceTrustStatus === "pending_verification") {
+        resolvedTrustStatus = "pending_verification";
+      } else if (dev) {
+        resolvedTrustStatus =
+          dev.trustStatus ||
+          (dev.trusted === false ? "pending_verification" : "verified");
+      }
     }
 
     const user = await User.findById(decoded.id)
@@ -101,6 +185,10 @@ const authMiddleware = async (req, res, next) => {
     safeUser.id = String(safeUser._id);
 
     req.sessionId = decoded.sessionId || null;
+    req.sessionDeviceId = sessionDoc?.deviceId || null;
+    req.sessionDeviceTrustStatus = sessionDoc?.deviceTrustStatus || null;
+    req.deviceId = effectiveDeviceId;
+    req.deviceTrustStatus = resolvedTrustStatus;
     req.user = safeUser;
     req.token = token;
     next();

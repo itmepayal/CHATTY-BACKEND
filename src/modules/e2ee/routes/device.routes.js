@@ -1,5 +1,6 @@
 import express from "express";
 import authMiddleware from "../../../middlewares/auth.middleware.js";
+import { requireTrustedDevice } from "../../../middlewares/device-trust.middleware.js";
 import { validate } from "../../../middlewares/validation/validate.middleware.js";
 import {
   e2eeLinkRequestLimiter,
@@ -12,12 +13,30 @@ import {
   requestIdParamSchema,
   approveLinkRequestSchema,
   denyLinkRequestSchema,
+  completeLinkRequestSchema,
+  deviceChallengeSchema,
+  verifyPossessionSchema,
   deviceIdRouteParamSchema,
 } from "../validations/device.validation.js";
 
 const router = express.Router();
 
 router.use(authMiddleware);
+
+// Cryptographic Proof-of-Possession endpoints for re-authenticating known trusted devices or completing links
+router.post(
+  "/challenge",
+  e2eeLinkRequestLimiter,
+  validate(deviceChallengeSchema, "body"),
+  deviceController.issueChallenge,
+);
+
+router.post(
+  "/verify-possession",
+  e2eeLinkApproveLimiter,
+  validate(verifyPossessionSchema, "body"),
+  deviceController.verifyPossession,
+);
 
 // Device linking request flow (passwordless, zero-knowledge)
 router.post(
@@ -28,7 +47,11 @@ router.post(
   deviceController.createLinkRequest,
 );
 
-router.get("/link-request/pending", deviceController.getPendingRequests);
+router.get(
+  "/link-request/pending",
+  requireTrustedDevice,
+  deviceController.getPendingRequests,
+);
 
 router
   .route("/link-request/:id")
@@ -42,7 +65,16 @@ router
   );
 
 router.post(
+  "/link-request/:id/complete",
+  e2eeLinkApproveLimiter,
+  validate(requestIdParamSchema, "params"),
+  validate(completeLinkRequestSchema, "body"),
+  deviceController.completeLinkRequest,
+);
+
+router.post(
   "/link-request/:id/approve",
+  requireTrustedDevice,
   e2eeLinkApproveLimiter,
   validate(requestIdParamSchema, "params"),
   validate(approveLinkRequestSchema, "body"),
@@ -51,6 +83,7 @@ router.post(
 
 router.post(
   "/link-request/:id/deny",
+  requireTrustedDevice,
   e2eeLinkApproveLimiter,
   validate(requestIdParamSchema, "params"),
   validate(denyLinkRequestSchema, "body"),
@@ -62,6 +95,7 @@ router.get("/", deviceController.getDevices);
 
 router.delete(
   "/:id",
+  requireTrustedDevice,
   validate(deviceIdRouteParamSchema, "params"),
   deviceController.deleteDevice,
 );
