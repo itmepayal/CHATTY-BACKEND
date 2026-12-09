@@ -12,7 +12,12 @@ import {
   NOTIFICATION_CATEGORIES,
 } from "../../notifications/models/notification.model.js";
 import { readClientId, assertValidId } from "../../../shared/utils/validators.js";
-import { parseBool, assertValidCipher } from "../../messaging/utils/e2ee.js";
+import {
+  parseBool,
+  parseEncryptionVersion,
+  assertValidAlgorithm,
+  assertValidCipher,
+} from "../../messaging/utils/e2ee.js";
 import { canViewSync } from "../../privacy/services/privacy-visibility.service.js";
 import { getBlockedByMe, getGroupAndMember } from "../helpers/group.member.helpers.js";
 import { getPrivacy } from "../../../infrastructure/socket/socket-state.js";
@@ -155,7 +160,7 @@ export const sendGroupMessageService = async ({ group, me, body, file }) => {
   let attachment = {};
   let clientId = null;
   try {
-    const { text, cipher, isVoice, isVideo, gift, sticker } =
+    const { text, cipher, wantsE2EE, isEncryptedMedia, isVoice, isVideo, gift, sticker } =
       await validateGroupMessageInput(group, me, body, file);
 
     clientId = readClientId(body);
@@ -172,6 +177,7 @@ export const sendGroupMessageService = async ({ group, me, body, file }) => {
         isVoice,
         isVideo,
         duration: body.duration,
+        encryptedMedia: isEncryptedMedia,
       });
     }
 
@@ -196,8 +202,8 @@ export const sendGroupMessageService = async ({ group, me, body, file }) => {
       expiresAt = new Date(Date.now() + group.disappearAfter * 1000);
     }
 
-    // Check for @all mention token
-    const hasMentionAll = /(?:^|\s)@all(?:\s|$|[.,!?])/i.test(text || "");
+    // Check for @all mention token (only on plaintext messages; never scan E2EE ciphertext)
+    const hasMentionAll = !wantsE2EE && /(?:^|\s)@all(?:\s|$|[.,!?])/i.test(text || "");
     let mentionAll = false;
 
     if (hasMentionAll) {
@@ -365,7 +371,7 @@ export const editGroupMessageService = async ({
 
   const cutoff = new Date(Date.now() - EDIT_WINDOW_MS);
 
-  const hasMentionAll = /(?:^|\s)@all(?:\s|$|[.,!?])/i.test(text || "");
+  const hasMentionAll = !wantsE2EE && /(?:^|\s)@all(?:\s|$|[.,!?])/i.test(text || "");
   let mentionAll = false;
 
   if (hasMentionAll) {
@@ -462,7 +468,18 @@ export const editGroupMessageService = async ({
       {
         $set: {
           text,
-          ...(wantsE2EE ? { iv } : {}),
+          ...(wantsE2EE
+            ? {
+                iv,
+                encryptionVersion: parseEncryptionVersion(body.encryptionVersion, true),
+                ...(assertValidAlgorithm(body.algorithm, true)
+                  ? { algorithm: assertValidAlgorithm(body.algorithm, true) }
+                  : {}),
+                ...(body.senderDeviceId
+                  ? { senderDeviceId: String(body.senderDeviceId).trim().slice(0, 128) }
+                  : {}),
+              }
+            : {}),
           ...(mentions !== undefined ? { mentions, mentionAll } : {}),
           isEdited: true,
           editedAt: new Date(),
@@ -796,7 +813,13 @@ export const togglePinGroupMessageService = async ({
             category: NOTIFICATION_CATEGORIES.GROUP,
             type: NOTIFICATION_TYPES.GROUP_MESSAGE_PINNED,
             title: `Pinned message in ${group.name}`,
-            body: `${actorName} pinned a message: ${formattedMsg.text ? formattedMsg.text.slice(0, 50) : "Media"}`,
+            body: `${actorName} pinned a message: ${
+              formattedMsg.e2ee
+                ? "Encrypted message"
+                : formattedMsg.text
+                  ? formattedMsg.text.slice(0, 50)
+                  : "Media"
+            }`,
             data: {
               groupId: String(group._id),
               messageId: String(message._id),

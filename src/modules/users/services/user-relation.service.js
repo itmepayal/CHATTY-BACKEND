@@ -5,6 +5,7 @@
 
 import { StatusCodes } from "http-status-codes";
 import * as userRepository from "../repositories/user.repository.js";
+import { getVisibleUserProfile } from "../../privacy/services/privacy-visibility.service.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import formatUser from "../utils/format-user.js";
 import {
@@ -33,6 +34,28 @@ export const getBlockedUsers = async (userId) => {
     avatar: u.avatar?.url || (typeof u.avatar === "string" ? u.avatar : ""),
     email: u.email,
   }));
+};
+
+/** Returns only the signed-in user's favorites, with profile fields filtered by visibility rules. */
+export const getFavorites = async (userId) => {
+  const me = await userRepository.findByIdLeanSelect(userId, "favorites");
+  if (!me) throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
+
+  const ids = [...new Set((me.favorites || []).map(String))].filter(
+    (id) => isValidObjectId(id) && id !== String(userId),
+  );
+  if (ids.length === 0) return [];
+
+  const available = await userRepository
+    .find({ _id: { $in: ids.map(toObjectId) } }, "_id")
+    .lean();
+  const availableIds = new Set(available.map((user) => String(user._id)));
+  const safeProfiles = await Promise.all(
+    ids
+      .filter((id) => availableIds.has(id))
+      .map((id) => getVisibleUserProfile(userId, id)),
+  );
+  return safeProfiles.filter(Boolean);
 };
 
 export const applyRelation = async (myId, targetId, field, action, message) => {
@@ -122,6 +145,7 @@ export const applyRelation = async (myId, targetId, field, action, message) => {
 const userRelationService = {
   applyRelation,
   getBlockedUsers,
+  getFavorites,
 };
 
 export default userRelationService;

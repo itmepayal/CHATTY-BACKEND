@@ -24,6 +24,7 @@ import {
 } from "../../../infrastructure/socket/socket.js";
 import { formatDistanceToNow } from "../../../shared/utils/time-utils.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
+import { revokePushEndpointsByDevice } from "../../notifications/services/push-outbox.service.js";
 
 export const createLoginSession = async (
   user,
@@ -181,6 +182,14 @@ export const revokeUserSession = async ({ userId, sessionId }) => {
   });
   await disconnectUserSession(userId, session._id);
 
+  if (session.device?.deviceId) {
+    await revokePushEndpointsByDevice(
+      userId,
+      session.device.deviceId,
+      "session_revoked",
+    ).catch(() => {});
+  }
+
   notificationService
     .dispatchNotification({
       recipientId: userId,
@@ -188,7 +197,7 @@ export const revokeUserSession = async ({ userId, sessionId }) => {
       type: "security_session_revoked",
       title: "Session Revoked",
       body: `A session (${session.device?.label || "device"}) was signed out`,
-      priority: "normal",
+      priority: "high",
       data: { sessionId: String(session._id) },
     })
     .catch(() => {});

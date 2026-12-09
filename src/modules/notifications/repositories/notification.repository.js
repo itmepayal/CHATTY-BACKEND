@@ -72,6 +72,7 @@ export const countUnreadByCategory = async (recipientId) => {
     security: 0,
     system: 0,
     story: 0,
+    community: 0,
   };
 
   for (const c of counts) {
@@ -148,6 +149,22 @@ export const deleteAll = async (recipientId, category = null) => {
     filter.category = category;
   }
   return Notification.deleteMany(filter);
+};
+
+export const bulkMarkRead = async (recipientId, ids = []) => {
+  const objectIds = ids.map((id) => toObjectId(id));
+  return Notification.updateMany(
+    { _id: { $in: objectIds }, recipientId: toObjectId(recipientId), isRead: false },
+    { $set: { isRead: true, readAt: new Date(), deliveryStatus: "read" } },
+  );
+};
+
+export const bulkDelete = async (recipientId, ids = []) => {
+  const objectIds = ids.map((id) => toObjectId(id));
+  return Notification.deleteMany({
+    _id: { $in: objectIds },
+    recipientId: toObjectId(recipientId),
+  });
 };
 
 export const findRecentDuplicate = async (

@@ -113,10 +113,30 @@ export const detectVoiceMedia = async (file) => {
 
 export const processAttachment = async (
   file,
-  { isVoice = false, isVideo = false, duration } = {},
+  { isVoice = false, isVideo = false, duration, encryptedMedia = false } = {},
 ) => {
   if (!file?.path) {
     return { image: null, file: null, audio: null, video: null };
+  }
+
+  if (encryptedMedia) {
+    const up = await uploadFileToCloudinary(file.path, { resource_type: "raw" });
+    if (!up?.public_id || !up?.secure_url) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to upload encrypted attachment.");
+    }
+    return {
+      image: null,
+      audio: null,
+      video: null,
+      file: {
+        public_id: up.public_id,
+        url: up.secure_url,
+        name: "encrypted-media.enc",
+        size: file.size,
+        mimeType: "application/octet-stream",
+        resourceType: up.resource_type || "raw",
+      },
+    };
   }
 
   let voiceDetection = null;

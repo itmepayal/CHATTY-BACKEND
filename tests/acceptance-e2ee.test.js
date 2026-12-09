@@ -320,8 +320,9 @@ async function runAcceptanceTests() {
   assert.equal(replyRes.status, 201);
   const replyMsg = replyRes.body.data;
   assert.ok(replyMsg.replyTo, "replyTo is populated");
-  // Backend formatReply hardening: replyTo.text must NOT be ciphertext
-  assert.equal(replyMsg.replyTo.text, "", "Backend replyTo.text is stripped for e2ee");
+  // Backend formatReply hardening: replyTo.text must NOT contain plaintext; it carries encrypted ciphertext + iv + envelopes for client decryption
+  assert.equal(replyMsg.replyTo.text, msg1.text, "Backend replyTo.text preserves ciphertext (never plaintext)");
+  assert.notEqual(replyMsg.replyTo.text, test1Text, "Backend replyTo.text never leaks plaintext");
   assert.equal(replyMsg.replyTo.encrypted, true, "replyTo.encrypted is true");
 
   // Page refresh simulation: GET /messages/:id
@@ -332,7 +333,8 @@ async function runAcceptanceTests() {
   const fetchedMessages = getRes.body.data;
   const fetchedReply = fetchedMessages.find((m) => m.id === replyMsg.id);
   assert.ok(fetchedReply);
-  assert.equal(fetchedReply.replyTo.text, "", "Refreshed replyTo.text has no ciphertext");
+  assert.equal(fetchedReply.replyTo.text, msg1.text, "Refreshed replyTo.text has ciphertext only, no plaintext");
+  assert.notEqual(fetchedReply.replyTo.text, test1Text, "Refreshed replyTo.text never leaks plaintext");
 
   // Both sides can decrypt replyMsg and correlate replyTo with msg1 (already decrypted)
   const bDecryptedReply = await clientDecryptFrom(

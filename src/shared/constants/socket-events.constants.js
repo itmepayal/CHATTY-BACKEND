@@ -55,4 +55,10 @@ export const SOCKET_EVENTS = Object.freeze({
 
   LOCATION_UPDATE: "location:update",
   LOCATION_ENDED: "location:ended",
+
+  DEVICE_LINK_REQUESTED: "device:link_requested",
+  DEVICE_LINK_APPROVED: "device:link_approved",
+  DEVICE_LINK_DENIED: "device:link_denied",
+  DEVICE_LINK_EXPIRED: "device:link_expired",
+  DEVICE_REVOKED: "device:revoked",
 });

@@ -9,8 +9,11 @@ export {
   e2eePublicKeysLimiter,
   e2eeDeviceRotateLimiter,
   e2eeLinkRequestLimiter,
+  deviceLinkRequestIpLimiter,
   e2eeLinkPinLookupLimiter,
   e2eeLinkApproveLimiter,
+  e2eeKeyPackagesLimiter,
+  e2eeMlsRelayLimiter,
 } from "./e2ee-rate-limit.middleware.js";
 export {
   createRateLimiter,

@@ -377,7 +377,31 @@ export const createStory = async ({
       }
     }
 
-    // Notify favorite contacts who opted into story notifications
+    // Notify favorite contacts who opted into story notifications (respecting visibility)
+    let visibleContactIds = null;
+    if (privacy === "contacts" || privacy === "excluded") {
+      const contacts = await Contact.find({ ownerId: userId }).select("contactId").lean();
+      visibleContactIds = new Set(contacts.map((c) => String(c.contactId)));
+    }
+    const excludedSet = new Set((parsedExcluded || []).map(String));
+    const allowedSet = new Set((parsedAllowed || []).map(String));
+    const canViewThisStory = (targetId) => {
+      const tid = String(targetId);
+      if (!tid || tid === String(userId) || blockedIds.has(tid)) return false;
+      if (privacy === "everyone") return true;
+      if (privacy === "custom") return allowedSet.has(tid);
+      if (privacy === "excluded") {
+        return Boolean(visibleContactIds?.has(tid)) && !excludedSet.has(tid);
+      }
+      if (privacy === "contacts") return Boolean(visibleContactIds?.has(tid));
+      return false;
+    };
+
+    const creatorName =
+      populatedStory.userId?.fullName ||
+      populatedStory.userId?.username ||
+      "A contact";
+
     User.find({
       favoriteUsers: userId,
       "notificationPreferences.storiesFavorites": { $ne: false },
@@ -385,13 +409,9 @@ export const createStory = async ({
       .select("_id")
       .lean()
       .then((favUsers) => {
-        const creatorName =
-          populatedStory.userId?.fullName ||
-          populatedStory.userId?.username ||
-          "A contact";
         for (const fav of favUsers || []) {
           const fid = String(fav._id);
-          if (fid !== String(userId) && !blockedIds.has(fid)) {
+          if (canViewThisStory(fid)) {
             notificationService
               .dispatchNotification({
                 recipientId: fid,
@@ -401,12 +421,48 @@ export const createStory = async ({
                 title: "New Story",
                 body: `${creatorName} shared a new story`,
                 data: { storyId: String(story._id) },
+                dedupKey: `story_fav_${story._id}_${fid}`,
               })
               .catch(() => {});
           }
         }
       })
       .catch(() => {});
+
+    // Story @username mentions (only notify users permitted by story privacy settings)
+    const mentionText = `${trimmedText || ""} ${trimmedCaption || ""}`;
+    const mentionMatches = Array.from(
+      new Set(
+        Array.from(mentionText.matchAll(/@([a-zA-Z0-9_]{2,30})/g)).map((m) =>
+          m[1].toLowerCase(),
+        ),
+      ),
+    ).slice(0, 15);
+    if (mentionMatches.length > 0) {
+      User.find({ username: { $in: mentionMatches } })
+        .select("_id username")
+        .lean()
+        .then((mentionedUsers) => {
+          for (const mu of mentionedUsers || []) {
+            const mid = String(mu._id);
+            if (canViewThisStory(mid)) {
+              notificationService
+                .dispatchNotification({
+                  recipientId: mid,
+                  senderId: String(userId),
+                  category: NOTIFICATION_CATEGORIES.STORY,
+                  type: NOTIFICATION_TYPES.STORY_MENTION,
+                  title: "Mentioned in a story",
+                  body: `${creatorName} mentioned you in their story`,
+                  data: { storyId: String(story._id), senderId: String(userId) },
+                  dedupKey: `story_mention_${story._id}_${mid}`,
+                })
+                .catch(() => {});
+            }
+          }
+        })
+        .catch(() => {});
+    }
   } catch (sockErr) {
     console.error("[story] socket emit story:new failed:", sockErr?.message || sockErr);
   }

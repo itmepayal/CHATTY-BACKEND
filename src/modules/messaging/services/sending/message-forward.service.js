@@ -11,6 +11,7 @@ import {
 } from "../../../../shared/utils/object-id.util.js";
 import {
   assertValidCipher,
+  assertValidAlgorithm,
   parseEncryptionVersion,
   sanitizeAndValidateEnvelopes,
 } from "../../utils/e2ee.js";
@@ -120,13 +121,15 @@ export const forwardMessage = async (
 
         data.text = enc.text;
         data.e2ee = true;
+        if (enc.encryptedMedia || o.encryptedMedia) data.encryptedMedia = true;
         data.encryptionVersion = parseEncryptionVersion(enc.encryptionVersion, true);
         data.iv = enc.iv;
         if (enc.senderDeviceId) data.senderDeviceId = String(enc.senderDeviceId).trim().slice(0, 128);
         if (enc.keyVersion != null && Number.isInteger(Number(enc.keyVersion)) && Number(enc.keyVersion) >= 1) {
           data.keyVersion = Number(enc.keyVersion);
         }
-        if (enc.algorithm) data.algorithm = String(enc.algorithm).trim().slice(0, 64);
+        const validatedAlg = assertValidAlgorithm(enc.algorithm, true);
+        if (validatedAlg) data.algorithm = validatedAlg;
         if (sanitizedEnvelopes.length > 0) {
           data.keyEnvelopes = sanitizedEnvelopes;
         }

@@ -33,8 +33,15 @@ export const formatGroupMessage = (msg) => {
     text: msg.text || "",
     e2ee: !!msg.e2ee,
     encrypted: !!msg.e2ee,
+    ...(msg.e2ee && msg.encryptionVersion != null
+      ? { encryptionVersion: msg.encryptionVersion }
+      : {}),
+    ...(msg.e2ee && msg.protocolVersion ? { protocolVersion: msg.protocolVersion } : {}),
     iv: msg.e2ee ? msg.iv || null : null,
     keyVersion: msg.e2ee ? (msg.keyVersion ?? null) : null,
+    ...(msg.e2ee && msg.mlsGroupId ? { mlsGroupId: msg.mlsGroupId } : {}),
+    ...(msg.e2ee && msg.mlsEpoch != null ? { mlsEpoch: msg.mlsEpoch } : {}),
+    ...(msg.e2ee && msg.algorithm ? { algorithm: msg.algorithm } : {}),
     image: msg.image?.url
       ? { url: msg.image.url, public_id: msg.image.public_id }
       : null,

@@ -5,7 +5,13 @@ import {
   validateNotificationUpdateBody,
   validateNotificationPreferencesUpdateBody,
   validatePushSubscriptionBody,
+  validatePushEndpointBody,
 } from "../validations/notification-settings.validation.js";
+import {
+  registerPushEndpoint,
+  unregisterPushEndpoint,
+  listUserPushEndpoints,
+} from "./push-outbox.service.js";
 import { io, onlineUsers } from "../../../infrastructure/socket/socket.js";
 
 export const DEFAULT_NOTIFICATION_SETTINGS = {
@@ -315,35 +321,91 @@ export const savePushSubscription = async (userId, body) => {
     throw new ApiError(StatusCodes.BAD_REQUEST, error);
   }
 
-  // Remove existing subscription with same endpoint if exists, then add
-  await User.findByIdAndUpdate(userId, {
-    $pull: {
-      "notificationPreferences.pushSubscriptions": { endpoint: data.endpoint },
-    },
-  });
-
-  await User.findByIdAndUpdate(userId, {
-    $push: {
-      "notificationPreferences.pushSubscriptions": {
+  try {
+    const endpoint = await registerPushEndpoint(userId, {
+      provider: "web_push",
+      platform: data.platform || "web",
+      deviceId: data.deviceId,
+      deviceName: data.deviceName,
+      userAgent: data.userAgent || "",
+      subscription: {
         endpoint: data.endpoint,
         keys: data.keys,
-        userAgent: data.userAgent || "",
-        createdAt: new Date(),
       },
-    },
-  });
-
-  return { success: true };
+    });
+    return { success: true, endpointId: String(endpoint._id) };
+  } catch (err) {
+    if (err?.statusCode) {
+      throw new ApiError(err.statusCode, err.message);
+    }
+    throw err;
+  }
 };
 
 export const removePushSubscription = async (userId, endpoint) => {
   if (!endpoint) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Endpoint is required.");
   }
-  await User.findByIdAndUpdate(userId, {
-    $pull: {
-      "notificationPreferences.pushSubscriptions": { endpoint },
-    },
-  });
+  await unregisterPushEndpoint(userId, { endpoint, reason: "user_unsubscribed" });
   return { success: true };
+};
+
+export const savePushEndpoint = async (userId, body) => {
+  const { valid, error, data } = validatePushEndpointBody(body);
+  if (!valid) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, error);
+  }
+  try {
+    const endpoint = await registerPushEndpoint(userId, data);
+    return {
+      success: true,
+      endpoint: {
+        id: String(endpoint._id),
+        deviceId: endpoint.deviceId || null,
+        provider: endpoint.provider,
+        platform: endpoint.platform,
+        isActive: endpoint.isActive,
+      },
+    };
+  } catch (err) {
+    if (err?.statusCode) {
+      throw new ApiError(err.statusCode, err.message);
+    }
+    throw err;
+  }
+};
+
+export const removePushEndpoint = async (userId, body = {}) => {
+  try {
+    return await unregisterPushEndpoint(userId, {
+      deviceId: body.deviceId || null,
+      endpoint: body.endpoint || null,
+      token: body.token || null,
+      reason: body.reason || "user_unregistered",
+    });
+  } catch (err) {
+    if (err?.statusCode) {
+      throw new ApiError(err.statusCode, err.message);
+    }
+    throw err;
+  }
+};
+
+export const getPushEndpoints = async (userId) => {
+  const endpoints = await listUserPushEndpoints(userId);
+  return {
+    endpoints: endpoints.map((e) => ({
+      id: String(e._id),
+      deviceId: e.deviceId || null,
+      provider: e.provider,
+      platform: e.platform,
+      deviceName: e.deviceName || "",
+      appVersion: e.appVersion || "",
+      isActive: Boolean(e.isActive),
+      failureCount: e.failureCount || 0,
+      lastSeenAt: e.lastSeenAt || null,
+      lastSuccessAt: e.lastSuccessAt || null,
+      createdAt: e.createdAt,
+    })),
+  };
 };

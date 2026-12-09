@@ -13,6 +13,8 @@ import {
 import { formatMessage } from "../../utils/message-helpers.js";
 import { formatGroupMessage } from "../../../groups/services/group.service.js";
 import {
+  assertValidCipher,
+  assertValidAlgorithm,
   parseEncryptionVersion,
   sanitizeAndValidateEnvelopes,
 } from "../../utils/e2ee.js";
@@ -167,6 +169,11 @@ export const sendThreadReply = async ({
     }
 
     const isE2EE = Boolean(payloadData.e2ee || payloadData.encrypted);
+    if (isE2EE) {
+      assertValidCipher(payloadData.text, payloadData.iv);
+    }
+    const groupEncVersion = parseEncryptionVersion(payloadData.encryptionVersion, isE2EE);
+    const groupAlg = assertValidAlgorithm(payloadData.algorithm, isE2EE);
 
     // Normalize sticker payload defensively in place
     if (typeof payloadData.sticker === "string" && payloadData.sticker.trim()) {
@@ -214,6 +221,15 @@ export const sendThreadReply = async ({
             : "text"),
       clientId: payloadData.clientId,
       e2ee: isE2EE,
+      ...(isE2EE
+        ? {
+            encryptionVersion: groupEncVersion,
+            ...(groupAlg ? { algorithm: groupAlg } : {}),
+            ...(payloadData.senderDeviceId
+              ? { senderDeviceId: String(payloadData.senderDeviceId).trim().slice(0, 128) }
+              : {}),
+          }
+        : {}),
       iv: payloadData.iv || undefined,
       keyVersion:
         payloadData.keyVersion != null ? Number(payloadData.keyVersion) : undefined,
@@ -306,6 +322,10 @@ export const sendThreadReply = async ({
   await assertCanMessage(userId, peerId);
 
   const isDirectE2EE = Boolean(payloadData.e2ee || payloadData.encrypted);
+  if (isDirectE2EE) {
+    assertValidCipher(payloadData.text, payloadData.iv);
+  }
+  const validatedDirectAlg = assertValidAlgorithm(payloadData.algorithm, isDirectE2EE);
 
   // Normalize sticker payload defensively in place
   if (typeof payloadData.sticker === "string" && payloadData.sticker.trim()) {
@@ -373,9 +393,7 @@ export const sendThreadReply = async ({
           Number(payloadData.keyVersion) >= 1
             ? { keyVersion: Number(payloadData.keyVersion) }
             : {}),
-          ...(payloadData.algorithm
-            ? { algorithm: String(payloadData.algorithm).trim().slice(0, 64) }
-            : {}),
+          ...(validatedDirectAlg ? { algorithm: validatedDirectAlg } : {}),
         }
       : {}),
     iv: payloadData.iv || undefined,

@@ -5,7 +5,7 @@ import { io } from "../../../infrastructure/socket/socket.js";
 export const toObjectId = (id) => new mongoose.Types.ObjectId(id);
 
 export const REPLY_SELECT =
-  "senderId text image file audio video location gift storyReply sticker messageType isDeleted e2ee encryptionVersion iv senderDeviceId keyVersion algorithm keyEnvelopes";
+  "senderId text image file audio video location gift storyReply sticker messageType isDeleted e2ee encryptionVersion protocolVersion iv senderDeviceId keyVersion mlsGroupId mlsEpoch algorithm keyEnvelopes";
 
 const formatFile = (file) =>
   file?.url
@@ -63,9 +63,12 @@ const formatReply = (r) => {
     ...(isEncrypted
       ? {
           encryptionVersion: r.encryptionVersion || 1,
+          ...(r.protocolVersion ? { protocolVersion: r.protocolVersion } : {}),
           iv: r.iv || null,
           ...(r.senderDeviceId ? { senderDeviceId: r.senderDeviceId } : {}),
           ...(r.keyVersion ? { keyVersion: r.keyVersion } : {}),
+          ...(r.mlsGroupId ? { mlsGroupId: r.mlsGroupId } : {}),
+          ...(r.mlsEpoch != null ? { mlsEpoch: r.mlsEpoch } : {}),
           ...(r.algorithm ? { algorithm: r.algorithm } : {}),
           keyEnvelopes: Array.isArray(r.keyEnvelopes)
             ? r.keyEnvelopes.map((env) => ({
@@ -218,10 +221,14 @@ export const formatMessage = (msg) => {
     receiver,
     text: deleted ? "" : msg.text,
     encrypted: isEncrypted,
+    encryptedMedia: isEncrypted && Boolean(msg.encryptedMedia),
     ...(isEncrypted ? { encryptionVersion: msg.encryptionVersion || 1 } : {}),
+    ...(isEncrypted && msg.protocolVersion ? { protocolVersion: msg.protocolVersion } : {}),
     iv: isEncrypted ? msg.iv || null : null,
     ...(isEncrypted && msg.senderDeviceId ? { senderDeviceId: msg.senderDeviceId } : {}),
     ...(isEncrypted && msg.keyVersion ? { keyVersion: msg.keyVersion } : {}),
+    ...(isEncrypted && msg.mlsGroupId ? { mlsGroupId: msg.mlsGroupId } : {}),
+    ...(isEncrypted && msg.mlsEpoch != null ? { mlsEpoch: msg.mlsEpoch } : {}),
     ...(isEncrypted && msg.algorithm ? { algorithm: msg.algorithm } : {}),
     keyEnvelopes:
       isEncrypted && Array.isArray(msg.keyEnvelopes)

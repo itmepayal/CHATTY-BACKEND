@@ -104,6 +104,41 @@ export const removePushSubscription = asyncHandler(async (req, res) => {
   ).send(res);
 });
 
+export const savePushEndpoint = asyncHandler(async (req, res) => {
+  const result = await notificationSettingsService.savePushEndpoint(
+    req.user._id,
+    req.body,
+  );
+  return new ApiResponse(
+    StatusCodes.OK,
+    result,
+    "Push endpoint registered successfully.",
+  ).send(res);
+});
+
+export const removePushEndpoint = asyncHandler(async (req, res) => {
+  const result = await notificationSettingsService.removePushEndpoint(
+    req.user._id,
+    req.body || req.query,
+  );
+  return new ApiResponse(
+    StatusCodes.OK,
+    result,
+    "Push endpoint removed successfully.",
+  ).send(res);
+});
+
+export const getPushEndpoints = asyncHandler(async (req, res) => {
+  const result = await notificationSettingsService.getPushEndpoints(
+    req.user._id,
+  );
+  return new ApiResponse(
+    StatusCodes.OK,
+    result,
+    "Push endpoints fetched successfully.",
+  ).send(res);
+});
+
 export default {
   getNotificationSettings,
   updateNotificationSettings,
@@ -112,4 +147,7 @@ export default {
   unmuteChat,
   savePushSubscription,
   removePushSubscription,
+  savePushEndpoint,
+  removePushEndpoint,
+  getPushEndpoints,
 };

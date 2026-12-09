@@ -12,6 +12,7 @@ import { assertE2EEReady } from "../core/message.service.js";
 import {
   parseBool,
   parseEncryptionVersion,
+  assertValidAlgorithm,
   assertValidCipher,
   MAX_CIPHERTEXT_LENGTH,
   sanitizeAndValidateEnvelopes,
@@ -101,8 +102,10 @@ export const editMessage = async (
 
   let sanitizedEnvelopes = [];
   let parsedEncryptionVersion;
+  let validatedAlgorithm;
   if (wantsE2EE) {
     parsedEncryptionVersion = parseEncryptionVersion(encryptionVersion, true);
+    validatedAlgorithm = assertValidAlgorithm(algorithm, true);
     sanitizedEnvelopes = sanitizeAndValidateEnvelopes(keyEnvelopes, {
       senderId: userId,
       receiverId: message.receiverId,
@@ -119,7 +122,7 @@ export const editMessage = async (
     if (keyVersion != null && Number.isInteger(Number(keyVersion)) && Number(keyVersion) >= 1) {
       message.keyVersion = Number(keyVersion);
     }
-    if (algorithm) message.algorithm = String(algorithm).trim().slice(0, 64);
+    if (validatedAlgorithm) message.algorithm = validatedAlgorithm;
   }
   message.isEdited = true;
   message.editedAt = new Date();
@@ -144,6 +147,7 @@ export const editMessage = async (
     ...(wantsE2EE
       ? {
           encrypted: true,
+          e2ee: true,
           encryptionVersion: message.encryptionVersion || 1,
           iv: message.iv,
           ...(message.senderDeviceId ? { senderDeviceId: message.senderDeviceId } : {}),

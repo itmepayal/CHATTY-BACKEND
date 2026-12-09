@@ -12,13 +12,16 @@ import {
   e2eeLinkApproveLimiter,
 } from "../../../middlewares/rateLimit/index.js";
 import e2eeController from "../controllers/e2ee.controller.js";
+import mlsRoutes from "./mls.routes.js";
 import {
   registerKeysSchema,
+  verifyPublicKeySchema,
   updateBackupSchema,
   resetKeysSchema,
   batchPublicKeysSchema,
   targetUserParamSchema,
   registerDeviceSchema,
+  renameDeviceSchema,
   deviceIdParamSchema,
   batchDevicePublicKeysSchema,
   requestDeviceLinkSchema,
@@ -42,6 +45,13 @@ router.post(
   e2eeRegisterLimiter,
   validate(registerKeysSchema, "body"),
   e2eeController.registerKeys,
+);
+
+// Public key verification
+router.post(
+  "/verify-public-key",
+  validate(verifyPublicKeySchema, "body"),
+  e2eeController.verifyPublicKey,
 );
 
 // Encrypted backup operations
@@ -93,11 +103,17 @@ router.post(
   e2eeController.heartbeatDevice,
 );
 
-router.delete(
-  "/devices/:deviceId",
-  validate(deviceIdParamSchema, "params"),
-  e2eeController.revokeDevice,
-);
+router
+  .route("/devices/:deviceId")
+  .patch(
+    validate(deviceIdParamSchema, "params"),
+    validate(renameDeviceSchema, "body"),
+    e2eeController.renameDevice,
+  )
+  .delete(
+    validate(deviceIdParamSchema, "params"),
+    e2eeController.revokeDevice,
+  );
 
 router.post(
   "/devices/rotate",
@@ -146,5 +162,8 @@ router.delete(
   validate(linkSessionIdParamSchema, "params"),
   e2eeController.cancelDeviceLink,
 );
+
+// RFC 9420 MLS (mls-v3) Relay & KeyPackage Management
+router.use("/mls", mlsRoutes);
 
 export default router;

@@ -8,24 +8,30 @@ import {
   E2EE_ERROR_MESSAGES,
 } from "../constants/e2ee.constants.js";
 
-export const publicKeySchema = z.object({
-  kty: z.literal("EC", {
-    errorMap: () => ({ message: "Key type (kty) must be 'EC'." }),
-  }),
-  crv: z.literal("P-256", {
-    errorMap: () => ({ message: "Curve (crv) must be 'P-256'." }),
-  }),
-  x: z
-    .string({ required_error: "Public key x coordinate is required." })
-    .trim()
-    .min(1, "Public key x coordinate cannot be empty.")
-    .max(256, "Public key x coordinate exceeds maximum length."),
-  y: z
-    .string({ required_error: "Public key y coordinate is required." })
-    .trim()
-    .min(1, "Public key y coordinate cannot be empty.")
-    .max(256, "Public key y coordinate exceeds maximum length."),
-});
+export const publicKeySchema = z
+  .object({
+    kty: z.literal("EC", {
+      errorMap: () => ({ message: "Key type (kty) must be 'EC'." }),
+    }),
+    crv: z.literal("P-256", {
+      errorMap: () => ({ message: "Curve (crv) must be 'P-256'." }),
+    }),
+    x: z
+      .string({ required_error: "Public key x coordinate is required." })
+      .trim()
+      .min(1, "Public key x coordinate cannot be empty.")
+      .max(256, "Public key x coordinate exceeds maximum length."),
+    y: z
+      .string({ required_error: "Public key y coordinate is required." })
+      .trim()
+      .min(1, "Public key y coordinate cannot be empty.")
+      .max(256, "Public key y coordinate exceeds maximum length."),
+  })
+  .passthrough()
+  .refine((val) => !("d" in val), {
+    message: "Private key material ('d') must never be uploaded to the server.",
+  })
+  .transform(({ kty, crv, x, y }) => ({ kty, crv, x, y }));
 
 export const encryptedPrivateKeySchema = z
   .union([z.string(), z.record(z.any())])
@@ -90,6 +96,36 @@ export const registerKeysSchema = z.object({
   publicKey: publicKeySchema,
   encryptedPrivateKey: encryptedPrivateKeySchema,
   backupVersion: z.number().int().min(1).max(100).optional().default(1),
+  deviceId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .refine((id) => id !== "device-session-fallback", {
+      message: "Static fallback device ID is not permitted.",
+    })
+    .optional(),
+  deviceName: z.string().trim().max(100).optional(),
+  platform: z.enum(["web", "android", "ios", "desktop", "unknown"]).optional(),
+  keyAlgorithm: z.string().trim().max(64).optional(),
+  supportedProtocols: z
+    .array(z.enum(["legacy-v1", "legacy-v2", "mls-v3"]))
+    .min(1)
+    .max(5)
+    .optional(),
+});
+
+export const verifyPublicKeySchema = z.object({
+  publicKey: publicKeySchema,
+  deviceId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .refine((id) => id !== "device-session-fallback", {
+      message: "Static fallback device ID is not permitted.",
+    })
+    .optional(),
 });
 
 export const updateBackupSchema = z.object({
@@ -135,10 +171,44 @@ const validDeviceIdSchema = z
     message: "Static fallback device ID is not permitted.",
   });
 
+const signedPreKeySchema = z
+  .object({
+    keyId: z.number().int().min(1).max(2147483647),
+    publicKey: publicKeySchema,
+    signature: z.string().trim().min(1).max(2048).optional(),
+  })
+  .nullable()
+  .optional();
+
+const oneTimePreKeySchema = z.object({
+  keyId: z.number().int().min(1).max(2147483647),
+  publicKey: publicKeySchema,
+});
+
 export const registerDeviceSchema = z.object({
   deviceId: validDeviceIdSchema,
   publicKey: publicKeySchema,
   deviceName: z.string().trim().max(100).optional(),
+  platform: z.enum(["web", "android", "ios", "desktop", "unknown"]).optional(),
+  keyAlgorithm: z.string().trim().max(64).optional(),
+  signedPreKey: signedPreKeySchema,
+  oneTimePreKeys: z.array(oneTimePreKeySchema).max(100).optional(),
+  supportedProtocols: z
+    .array(z.enum(["legacy-v1", "legacy-v2", "mls-v3"]))
+    .min(1)
+    .max(5)
+    .optional(),
+  mlsSignatureKey: z.string().trim().max(4096).nullable().optional(),
+  mlsCredentialType: z.enum(["basic", "x509"]).nullable().optional(),
+  mlsCiphersuite: z.number().int().min(1).max(65535).nullable().optional(),
+});
+
+export const renameDeviceSchema = z.object({
+  deviceName: z
+    .string({ required_error: "Device name is required." })
+    .trim()
+    .min(1, "Device name cannot be empty.")
+    .max(100, "Device name cannot exceed 100 characters."),
 });
 
 export const deviceIdParamSchema = z.object({
@@ -193,4 +263,6 @@ export const rotateDeviceSchema = z.object({
   deviceId: validDeviceIdSchema,
   newPublicKey: publicKeySchema,
   deviceName: z.string().trim().max(100).optional(),
+  mlsSignatureKey: z.string().trim().max(4096).nullable().optional(),
+  mlsCiphersuite: z.number().int().min(1).max(65535).nullable().optional(),
 });

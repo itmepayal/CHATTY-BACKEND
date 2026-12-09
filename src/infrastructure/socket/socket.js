@@ -108,6 +108,12 @@ export const isUserViewingChat = async (receiverId, senderId) => {
   return sockets.some((s) => s.data.activeChatId === senderId.toString());
 };
 
+export const isUserViewingGroup = async (userId, groupId) => {
+  if (!userId || !groupId) return false;
+  const sockets = await io.in(String(userId)).fetchSockets();
+  return sockets.some((s) => String(s.data.activeGroupId || "") === String(groupId));
+};
+
 export const emitToChatViewers = async (targetUserId, eventName, payload) => {
   if (!targetUserId || !eventName) return;
   try {
@@ -153,6 +159,80 @@ export const emitToUserSession = async (userId, sessionId, event, payload) => {
     }
   } catch (err) {
     console.error("[socket] emitToUserSession error:", err?.message || err);
+  }
+};
+
+export const emitToTrustedDevices = async (
+  userId,
+  trustedDeviceIds,
+  event,
+  payload,
+  { excludeSessionId = null, excludeDeviceId = null } = {},
+) => {
+  if (!userId || !event) return 0;
+  try {
+    const trustedSet = new Set((trustedDeviceIds || []).map(String).filter(Boolean));
+    if (trustedSet.size === 0) return 0;
+
+    const sockets = await io.in(String(userId)).fetchSockets();
+    let delivered = 0;
+    for (const sock of sockets) {
+      if (
+        excludeSessionId &&
+        sock.data?.sessionId &&
+        String(sock.data.sessionId) === String(excludeSessionId)
+      ) {
+        continue;
+      }
+      if (
+        excludeDeviceId &&
+        sock.data?.deviceId &&
+        String(sock.data.deviceId) === String(excludeDeviceId)
+      ) {
+        continue;
+      }
+      // If the socket declared a deviceId, enforce trusted membership strictly.
+      if (sock.data?.deviceId && !trustedSet.has(String(sock.data.deviceId))) {
+        continue;
+      }
+      sock.emit(event, payload);
+      delivered += 1;
+    }
+    return delivered;
+  } catch (err) {
+    console.error("[socket] emitToTrustedDevices error:", err?.message || err);
+    return 0;
+  }
+};
+
+export const emitToRequestingDevice = async (
+  userId,
+  { sessionId = null, deviceId = null } = {},
+  event,
+  payload,
+) => {
+  if (!userId || !event) return 0;
+  try {
+    const sockets = await io.in(String(userId)).fetchSockets();
+    let delivered = 0;
+    for (const sock of sockets) {
+      const matchesSession =
+        sessionId &&
+        sock.data?.sessionId &&
+        String(sock.data.sessionId) === String(sessionId);
+      const matchesDevice =
+        deviceId &&
+        sock.data?.deviceId &&
+        String(sock.data.deviceId) === String(deviceId);
+      if (matchesSession || matchesDevice) {
+        sock.emit(event, payload);
+        delivered += 1;
+      }
+    }
+    return delivered;
+  } catch (err) {
+    console.error("[socket] emitToRequestingDevice error:", err?.message || err);
+    return 0;
   }
 };
 
@@ -301,9 +381,19 @@ io.use(async (socket, next) => {
       return next(new Error("MAINTENANCE_MODE"));
     }
 
+    const rawDeviceId =
+      socket.handshake.auth?.deviceId ||
+      socket.handshake.headers?.["x-device-id"] ||
+      socket.handshake.query?.deviceId ||
+      null;
+
     socket.data.userId = String(decoded.id);
     socket.data.fullName = user.fullName || decoded.fullName;
     socket.data.sessionId = decoded.sessionId || null;
+    socket.data.deviceId =
+      typeof rawDeviceId === "string" && rawDeviceId.trim()
+        ? rawDeviceId.trim().slice(0, 128)
+        : null;
     socket.data.isAdmin = isAdmin;
 
     next();
@@ -722,6 +812,17 @@ io.on("connection", (socket) => {
   const THROTTLE_MS = SOCKET_THROTTLE_MS;
 
   socket.on(
+    "device:identify",
+    safeHandler("device:identify", (payload) => {
+      const devId =
+        typeof payload === "string" ? payload : payload?.deviceId;
+      if (typeof devId === "string" && devId.trim()) {
+        socket.data.deviceId = devId.trim().slice(0, 128);
+      }
+    }),
+  );
+
+  socket.on(
     "chat:open",
     safeHandler("chat:open", async (otherUserId) => {
       if (!isObjectId(otherUserId)) {
@@ -743,6 +844,28 @@ io.on("connection", (socket) => {
     safeHandler("chat:close", () => {
       console.log(`[socket] user ${userId} closed active chat`);
       socket.data.activeChatId = null;
+    }),
+  );
+
+  socket.on(
+    "group:open",
+    safeHandler("group:open", async (groupId) => {
+      if (!isObjectId(groupId)) {
+        socket.data.activeGroupId = null;
+        return;
+      }
+      const isMember = await Group.exists({
+        _id: groupId,
+        "members.userId": userId,
+      });
+      socket.data.activeGroupId = isMember ? String(groupId) : null;
+    }),
+  );
+
+  socket.on(
+    "group:close",
+    safeHandler("group:close", () => {
+      socket.data.activeGroupId = null;
     }),
   );
 

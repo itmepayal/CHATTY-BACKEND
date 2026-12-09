@@ -31,10 +31,20 @@ router
   .post(notificationSettingsController.muteChat)
   .delete(notificationSettingsController.unmuteChat);
 
-// Push subscription management
+// Push subscription management (legacy Web Push + unified multi-device FCM/WebPush endpoints)
 router
   .route("/notifications/push-subscription")
   .post(notificationSettingsController.savePushSubscription)
   .delete(notificationSettingsController.removePushSubscription);
+
+router
+  .route("/notifications/push-endpoint")
+  .get(notificationSettingsController.getPushEndpoints)
+  .post(notificationSettingsController.savePushEndpoint)
+  .delete(notificationSettingsController.removePushEndpoint);
+
+router
+  .route("/notifications/push-endpoints")
+  .get(notificationSettingsController.getPushEndpoints);
 
 export default router;

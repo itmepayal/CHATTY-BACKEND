@@ -13,12 +13,25 @@ export const getStatus = asyncHandler(async (req, res) => {
 });
 
 export const registerKeys = asyncHandler(async (req, res) => {
-  const data = await e2eeService.registerKeys(req.user._id, req.body);
+  const data = await e2eeService.registerKeys(req.user._id, {
+    ...req.body,
+    sessionId: req.sessionId || null,
+    userAgent: req.headers["user-agent"] || "",
+  });
   const status = data.duplicate ? StatusCodes.OK : StatusCodes.CREATED;
   return new ApiResponse(
     status,
     data,
     "E2EE keys registered successfully.",
+  ).send(res);
+});
+
+export const verifyPublicKey = asyncHandler(async (req, res) => {
+  const data = await e2eeService.verifyPublicKey(req.user._id, req.body);
+  return new ApiResponse(
+    StatusCodes.OK,
+    data,
+    "E2EE public key verification completed.",
   ).send(res);
 });
 
@@ -68,7 +81,11 @@ export const getPublicKeysBatch = asyncHandler(async (req, res) => {
 });
 
 export const registerDevice = asyncHandler(async (req, res) => {
-  const data = await e2eeService.registerDevice(req.user._id, req.body);
+  const data = await e2eeService.registerDevice(req.user._id, {
+    ...req.body,
+    sessionId: req.sessionId || null,
+    userAgent: req.headers["user-agent"] || "",
+  });
   return new ApiResponse(
     StatusCodes.CREATED,
     data,
@@ -112,11 +129,25 @@ export const revokeDevice = asyncHandler(async (req, res) => {
   const data = await e2eeService.revokeDevice(
     req.user._id,
     req.params.deviceId,
+    { callerSessionId: req.sessionId || null },
   );
   return new ApiResponse(
     StatusCodes.OK,
     data,
     "Device revoked successfully.",
+  ).send(res);
+});
+
+export const renameDevice = asyncHandler(async (req, res) => {
+  const data = await e2eeService.renameDevice(
+    req.user._id,
+    req.params.deviceId,
+    req.body.deviceName,
+  );
+  return new ApiResponse(
+    StatusCodes.OK,
+    data,
+    "Device renamed successfully.",
   ).send(res);
 });
 
@@ -186,6 +217,7 @@ export const cancelDeviceLink = asyncHandler(async (req, res) => {
 const e2eeController = {
   getStatus,
   registerKeys,
+  verifyPublicKey,
   getBackup,
   updateBackup,
   resetKeys,
@@ -195,6 +227,7 @@ const e2eeController = {
   heartbeatDevice,
   getDevices,
   revokeDevice,
+  renameDevice,
   rotateDeviceKey,
   getDevicesPublicKeys,
   requestDeviceLink,

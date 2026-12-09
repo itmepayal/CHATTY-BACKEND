@@ -26,6 +26,7 @@ import {
   sanitizeReason,
 } from "./webrtc-validator.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
+import { enqueueEphemeralPushUpdate } from "../../notifications/services/push-outbox.service.js";
 import { getPlatformSettings } from "../../admin/settings/settings.service.js";
 import Call from "../models/call.model.js";
 import {
@@ -492,6 +493,17 @@ async function finishCall(
   io.to(String(call.callerId)).emit(CALL_SOCKET_EVENTS.CALL_ENDED, payload);
   io.to(String(call.receiverId)).emit(CALL_SOCKET_EVENTS.CALL_ENDED, payload);
 
+  enqueueEphemeralPushUpdate({
+    recipientId: call.receiverId,
+    type: finalStatus === CALL_STATUS.REJECTED ? "call_declined" : "call_ended",
+    title: finalStatus === CALL_STATUS.REJECTED ? "Call declined" : "Call ended",
+    body: "",
+    data: { callId: call.callId, callerId: String(call.callerId), callType: call.type, status: finalStatus },
+    collapseKey: `call_${call.callId}`,
+    priority: "high",
+    ttlSeconds: 30,
+  }).catch(() => {});
+
   try {
     await finalizeDirectCallRecord({
       callId: call.callId,
@@ -799,6 +811,37 @@ export function registerCallHandlers(
           });
         }
 
+        notificationService
+          .dispatchNotification({
+            recipientId: to,
+            senderId: userId,
+            category: "call",
+            type: type === "video" ? "call_incoming_video" : "call_incoming_voice",
+            title: isSilenced
+              ? "Incoming call"
+              : socket.data?.fullName || caller.fullName || "Incoming call",
+            body: isSilenced
+              ? type === "video"
+                ? "Incoming video call (silenced)"
+                : "Incoming audio call (silenced)"
+              : type === "video"
+                ? "Incoming video call"
+                : "Incoming audio call",
+            priority: isSilenced ? "normal" : "urgent",
+            expiresAt: new Date(Date.now() + 60_000),
+            dedupKey: `call_in_${callId}`,
+            data: {
+              callId,
+              callerId: userId,
+              callerName: isSilenced ? null : socket.data?.fullName || caller.fullName || "User",
+              callType: type,
+              isVideo: type === "video",
+              silenced: isSilenced,
+              actions: ["answer", "decline"],
+            },
+          })
+          .catch(() => {});
+
         reply({ ok: true, callId, waiting: isWaitingCall });
       } catch (err) {
         console.error("[call] invite failed:", err?.message || err);
@@ -899,6 +942,17 @@ export function registerCallHandlers(
 
       const callerTarget = call.callerSocketId || call.callerId;
       io.to(callerTarget).emit(CALL_SOCKET_EVENTS.CALL_ACCEPTED, { callId });
+
+      enqueueEphemeralPushUpdate({
+        recipientId: userId,
+        type: "call_ended",
+        title: "Call answered",
+        body: "",
+        data: { callId, callType: call.type, status: "answered" },
+        collapseKey: `call_${callId}`,
+        priority: "high",
+        ttlSeconds: 20,
+      }).catch(() => {});
 
       reply({ ok: true, callId });
     }),

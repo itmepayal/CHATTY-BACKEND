@@ -21,16 +21,35 @@ export {
   MAX_WRAPPED_KEY_LENGTH,
 } from "../constants/messages.constants.js";
 
+export const ALLOWED_E2EE_ALGORITHMS = Object.freeze(
+  new Set([
+    "ECDH-P256-HKDF-AES-256-GCM",
+    "ECDH-P256-HKDF-AES-256-GCM-V2",
+    "MLS-RFC9420",
+  ]),
+);
+
 export const parseBool = (v) => v === true || v === "true";
 
 export const parseEncryptionVersion = (val, wantsE2EE = false) => {
   if (!wantsE2EE) return undefined;
   if (val === undefined || val === null || val === "") return 1;
   const num = Number(val);
-  if (!Number.isInteger(num) || num < 1) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid encryptionVersion.");
+  if (!Number.isInteger(num) || num < 1 || num > 3) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Unsupported encryptionVersion.");
   }
   return num;
+};
+
+export const assertValidAlgorithm = (algorithm, wantsE2EE = false) => {
+  if (!wantsE2EE || algorithm === undefined || algorithm === null || algorithm === "") {
+    return undefined;
+  }
+  const clean = String(algorithm).trim();
+  if (!ALLOWED_E2EE_ALGORITHMS.has(clean)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Unsupported encryption algorithm.");
+  }
+  return clean;
 };
 
 export const isBase64 = (v, { min = 1, max = Infinity } = {}) =>

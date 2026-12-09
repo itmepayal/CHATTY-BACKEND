@@ -32,6 +32,7 @@ import {
   disconnectUserSession,
   emitToUserSession,
 } from "../../../infrastructure/socket/socket.js";
+import { revokePushEndpointsByDevice } from "../../notifications/services/push-outbox.service.js";
 
 export const register = async ({
   fullName,
@@ -254,6 +255,7 @@ export const login = async ({
 export const logout = async ({
   accessToken: rawAccessToken,
   refreshToken: rawRefreshToken,
+  deviceId = null,
 }) => {
   let targetSessionId = null;
   let userId = null;
@@ -292,6 +294,9 @@ export const logout = async ({
       });
       await disconnectUserSession(userId, targetSessionId);
     }
+  }
+  if (userId && deviceId) {
+    await revokePushEndpointsByDevice(userId, deviceId, "user_logout").catch(() => {});
   }
 
   return { message: AUTH_MESSAGES.LOGOUT_SUCCESS };

@@ -321,5 +321,96 @@
  *     responses:
  *       200: { description: Push subscription removed successfully }
  *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /notifications/push/vapid-public-key:
+ *   get:
+ *     tags: [Notifications]
+ *     operationId: getPushVapidPublicKey
+ *     summary: Get server VAPID public key and push provider status
+ *     responses:
+ *       200: { description: Push configuration retrieved }
+ *
+ * /notifications/mark-read-batch:
+ *   patch:
+ *     tags: [Notifications]
+ *     operationId: bulkMarkNotificationsRead
+ *     summary: Mark multiple selected notifications as read
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [ids]
+ *             properties:
+ *               ids: { type: array, items: { type: string } }
+ *     responses:
+ *       200: { description: Selected notifications marked as read }
+ *
+ * /notifications/bulk-delete:
+ *   delete:
+ *     tags: [Notifications]
+ *     operationId: bulkDeleteNotifications
+ *     summary: Delete multiple selected notifications
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [ids]
+ *             properties:
+ *               ids: { type: array, items: { type: string } }
+ *     responses:
+ *       200: { description: Selected notifications deleted }
+ *
+ * /notifications/{id}/opened:
+ *   post:
+ *     tags: [Notifications]
+ *     operationId: markNotificationOpened
+ *     summary: Record notification click/open analytics and mark as read
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Notification open recorded }
+ *
+ * /settings/notifications/push-endpoint:
+ *   get:
+ *     tags: [Settings]
+ *     operationId: getPushEndpoints
+ *     summary: List registered FCM and Web Push endpoints for the authenticated user
+ *     responses:
+ *       200: { description: Push endpoints fetched successfully }
+ *   post:
+ *     tags: [Settings]
+ *     operationId: savePushEndpoint
+ *     summary: Register or refresh a device push endpoint (FCM or Web Push)
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               provider: { type: string, enum: [fcm, web_push] }
+ *               platform: { type: string, enum: [android, ios, web, mobile_browser] }
+ *               deviceId: { type: string }
+ *               token: { type: string }
+ *               subscription:
+ *                 type: object
+ *                 properties:
+ *                   endpoint: { type: string }
+ *                   keys: { type: object }
+ *     responses:
+ *       200: { description: Push endpoint registered successfully }
+ *   delete:
+ *     tags: [Settings]
+ *     operationId: removePushEndpoint
+ *     summary: Unregister a push endpoint by deviceId, token, or endpoint URL
+ *     responses:
+ *       200: { description: Push endpoint removed successfully }
  */
 export {};

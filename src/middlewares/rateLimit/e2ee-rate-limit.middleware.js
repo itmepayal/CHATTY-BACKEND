@@ -47,6 +47,13 @@ export const e2eeLinkRequestLimiter = createRateLimiter({
   keyGenerator: defaultUserKeyGenerator,
 });
 
+export const deviceLinkRequestIpLimiter = createRateLimiter({
+  windowMs: RATE_LIMIT_CONFIG.DEVICE_LINK_REQUEST_IP.windowMs,
+  max: RATE_LIMIT_CONFIG.DEVICE_LINK_REQUEST_IP.max,
+  message: RATE_LIMIT_CONFIG.DEVICE_LINK_REQUEST_IP.message,
+  keyGenerator: defaultIpKeyGenerator,
+});
+
 export const e2eeLinkPinLookupLimiter = createRateLimiter({
   windowMs: RATE_LIMIT_CONFIG.E2EE_LINK_PIN_LOOKUP.windowMs,
   max: RATE_LIMIT_CONFIG.E2EE_LINK_PIN_LOOKUP.max,
@@ -61,5 +68,19 @@ export const e2eeLinkApproveLimiter = createRateLimiter({
   windowMs: RATE_LIMIT_CONFIG.E2EE_LINK_APPROVE.windowMs,
   max: RATE_LIMIT_CONFIG.E2EE_LINK_APPROVE.max,
   message: RATE_LIMIT_CONFIG.E2EE_LINK_APPROVE.message,
+  keyGenerator: defaultUserKeyGenerator,
+});
+
+export const e2eeKeyPackagesLimiter = createRateLimiter({
+  windowMs: RATE_LIMIT_CONFIG.E2EE_KEY_PACKAGES.windowMs,
+  max: RATE_LIMIT_CONFIG.E2EE_KEY_PACKAGES.max,
+  message: RATE_LIMIT_CONFIG.E2EE_KEY_PACKAGES.message,
+  keyGenerator: defaultUserKeyGenerator,
+});
+
+export const e2eeMlsRelayLimiter = createRateLimiter({
+  windowMs: RATE_LIMIT_CONFIG.E2EE_MLS_RELAY.windowMs,
+  max: RATE_LIMIT_CONFIG.E2EE_MLS_RELAY.max,
+  message: RATE_LIMIT_CONFIG.E2EE_MLS_RELAY.message,
   keyGenerator: defaultUserKeyGenerator,
 });

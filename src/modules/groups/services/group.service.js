@@ -20,7 +20,12 @@ import {
   MAX_CIPHERTEXT_LENGTH,
   GROUP_ERROR_MESSAGES,
 } from "../constants/index.js";
-import { parseBool, assertValidCipher } from "../../messaging/utils/e2ee.js";
+import {
+  parseBool,
+  parseEncryptionVersion,
+  assertValidAlgorithm,
+  assertValidCipher,
+} from "../../messaging/utils/e2ee.js";
 import {
   canViewSync,
   canViewProfilePhoto,
@@ -47,6 +52,10 @@ import {
   emitGroupConversationUpdate,
 } from "../events/group.events.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
+import {
+  NOTIFICATION_CATEGORIES,
+  NOTIFICATION_TYPES,
+} from "../../notifications/models/notification.model.js";
 
 export const safeUnlink = async (filePath) => {
   if (!filePath) return;
@@ -310,6 +319,10 @@ export const formatGroupMessage = (msg, viewerId = null) => {
     text: isDeleted ? "" : msg.text || "",
     e2ee: isDeleted ? false : !!msg.e2ee,
     encrypted: isDeleted ? false : !!msg.e2ee,
+    encryptedMedia: !isDeleted && !!msg.e2ee && !!msg.encryptedMedia,
+    encryptionVersion: isDeleted ? null : msg.e2ee ? (msg.encryptionVersion || 1) : null,
+    algorithm: isDeleted ? null : msg.e2ee ? (msg.algorithm || null) : null,
+    senderDeviceId: isDeleted ? null : msg.e2ee ? (msg.senderDeviceId || null) : null,
     iv: isDeleted ? null : msg.e2ee ? msg.iv || null : null,
     keyVersion: isDeleted ? null : msg.e2ee ? (msg.keyVersion ?? null) : null,
     image:
@@ -799,7 +812,9 @@ export const broadcastGroupMessage = async (group, message, senderId) => {
               ? `group_mention:${message._id}:${id}`
               : null,
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.warn("[group.service] group info notification error:", err?.message || err);
+        });
     }
   }
 
@@ -1034,6 +1049,8 @@ export const updateGroupService = async ({
 }) => {
   assertGroupGovernanceAllows(group, "edit_metadata", me);
   let changed = false;
+  let nameChanged = false;
+  let iconChanged = false;
   let oldPublicId = null;
   let newAvatar = null;
 
@@ -1042,6 +1059,7 @@ export const updateGroupService = async ({
     if (trimmed && trimmed !== group.name) {
       group.name = trimmed;
       changed = true;
+      nameChanged = true;
     }
   }
 
@@ -1068,6 +1086,7 @@ export const updateGroupService = async ({
       newAvatar = await uploadImage(file);
       group.avatar = newAvatar;
       changed = true;
+      iconChanged = true;
     }
 
     if (!changed) {
@@ -1095,6 +1114,16 @@ export const updateGroupService = async ({
         .then((actorUser) => {
           const actorName =
             actorUser?.fullName || actorUser?.username || "An admin";
+          const title = nameChanged
+            ? "Group name updated"
+            : iconChanged
+              ? "Group icon updated"
+              : "Group updated";
+          const body = nameChanged
+            ? `${actorName} changed the group name to ${group.name}`
+            : iconChanged
+              ? `${actorName} updated the group icon for ${group.name}`
+              : `${actorName} updated settings for ${group.name}`;
           for (const m of group.members || []) {
             const memberIdStr = String(m.userId?._id || m.userId);
             if (memberIdStr && memberIdStr !== actorIdStr) {
@@ -1104,15 +1133,22 @@ export const updateGroupService = async ({
                   senderId: actorIdStr,
                   category: NOTIFICATION_CATEGORIES.GROUP,
                   type: NOTIFICATION_TYPES.GROUP_INFO_UPDATED,
-                  title: "Group updated",
-                  body: `${actorName} updated info for ${group.name}`,
-                  data: { groupId: String(group._id) },
+                  title,
+                  body,
+                  data: {
+                    groupId: String(group._id),
+                    changeKind: nameChanged ? "name" : iconChanged ? "icon" : "settings",
+                  },
                 })
-                .catch(() => {});
+                .catch((err) => {
+          console.warn("[group.service] group info notification error:", err?.message || err);
+        });
             }
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.warn("[group.service] group info notification error:", err?.message || err);
+        });
     }
 
     return presentGroup(full, {}, me);
@@ -1272,6 +1308,7 @@ export const getMyGroupsList = async (me, options = {}) => {
 
 export const validateGroupMessageInput = async (group, me, body, file) => {
   const wantsE2EE = parseBool(body.encrypted ?? body.e2ee);
+  const isEncryptedMedia = parseBool(body.encryptedMedia);
   const text = wantsE2EE
     ? typeof body.text === "string"
       ? body.text
@@ -1346,6 +1383,20 @@ export const validateGroupMessageInput = async (group, me, body, file) => {
     );
   }
 
+  if (latestVersion > 0 && file && !isEncryptedMedia) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "This group is end-to-end encrypted. Media must be encrypted before upload.",
+    );
+  }
+
+  if (isEncryptedMedia && (!wantsE2EE || !file || !text)) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Encrypted media requires an encrypted metadata envelope and binary payload.",
+    );
+  }
+
   if (wantsE2EE) {
     if (!latestVersion) {
       throw new ApiError(
@@ -1389,13 +1440,27 @@ export const validateGroupMessageInput = async (group, me, body, file) => {
       );
     }
 
-    cipher = { e2ee: true, iv: body.iv, keyVersion };
+    const parsedEncryptionVersion = parseEncryptionVersion(body.encryptionVersion, true);
+    const validatedAlgorithm = assertValidAlgorithm(body.algorithm, true);
+
+    cipher = {
+      e2ee: true,
+      iv: body.iv,
+      keyVersion,
+      encryptionVersion: parsedEncryptionVersion,
+      ...(isEncryptedMedia ? { encryptedMedia: true } : {}),
+      ...(validatedAlgorithm ? { algorithm: validatedAlgorithm } : {}),
+      ...(body.senderDeviceId
+        ? { senderDeviceId: String(body.senderDeviceId).trim().slice(0, 128) }
+        : {}),
+    };
   }
 
   return {
     text,
     cipher,
     wantsE2EE,
+    isEncryptedMedia,
     isVoice,
     isVideo,
     gift: parsedGift,

@@ -134,6 +134,7 @@ export const logoutUser = asyncHandler(async (req, res) => {
       req.cookies?.accessToken ||
       req.header("Authorization")?.replace("Bearer ", ""),
     refreshToken: tokenService.extractRefreshToken(req),
+    deviceId: req.body?.deviceId || req.headers["x-device-id"] || null,
   });
 
   clearAuthCookies(res);

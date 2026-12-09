@@ -3,10 +3,11 @@
  * Domain service for managing persistent notifications, unread counts, and real-time socket delivery.
  */
 
-import { io } from "../../../infrastructure/socket/socket.js";
+import { io, isUserViewingChat, isUserViewingGroup } from "../../../infrastructure/socket/socket.js";
 import * as notificationRepo from "../repositories/notification.repository.js";
 import { TYPE_CATEGORY_MAP } from "../models/notification.model.js";
 import { NotificationDeliveryLog } from "../models/notification-delivery-log.model.js";
+import { enqueuePushForNotification } from "./push-outbox.service.js";
 import User from "../../users/models/users.model.js";
 import { assertValidObjectId } from "../../../shared/utils/object-id.util.js";
 import ApiError from "../../../shared/errors/api-error.js";
@@ -88,8 +89,11 @@ const isTypePermitted = (type, preferences = {}) => {
       return preferences.securityNewDevice !== false;
     case "security_device_linked":
     case "security_device_unlinked":
+    case "security_device_removed":
+    case "security_device_link_requested":
       return preferences.securityDeviceLinking !== false;
     case "security_password_changed":
+    case "security_suspicious_login":
       return preferences.securityCredentialChanges !== false;
     case "security_2fa_enabled":
     case "security_2fa_disabled":
@@ -97,6 +101,17 @@ const isTypePermitted = (type, preferences = {}) => {
       return preferences.securityCredentialChanges !== false;
     case "security_e2ee_alert":
       return preferences.securityE2EEAlerts !== false;
+    case "group_announcement":
+      return preferences.messagesGroup !== false;
+    case "scheduled_message_sent":
+    case "scheduled_message_failed":
+      return preferences.messagesPersonal !== false;
+    case "community_invite_received":
+    case "community_member_joined":
+    case "community_role_changed":
+    case "community_announcement":
+    case "community_mention":
+      return preferences.groupInvitations !== false;
     case "system_announcement":
       return preferences.systemAnnouncements !== false;
     case "system_maintenance":
@@ -260,6 +275,7 @@ export const dispatchNotificationWithOutcome = async ({
   broadcastId = null,
   allowSelf = false,
   bypassQuietHoursOnCritical = true,
+  isActiveViewer = null,
 }) => {
   if (!recipientId || !type || !title) {
     return {
@@ -496,12 +512,36 @@ export const dispatchNotificationWithOutcome = async ({
       categoryCounts,
     });
 
+    // 5. Enqueue persistent multi-device Web Push / FCM Outbox delivery
+    let viewingNow = Boolean(isActiveViewer);
+    if (isActiveViewer === null) {
+      if (resolvedCategory === "message" && senderId && typeof isUserViewingChat === "function") {
+        viewingNow = await isUserViewingChat(recipientId, senderId).catch(() => false);
+      } else if (resolvedCategory === "group" && data?.groupId && typeof isUserViewingGroup === "function") {
+        viewingNow = await isUserViewingGroup(recipientId, data.groupId).catch(() => false);
+      }
+    }
+
+    const pushQueueOutcome = await enqueuePushForNotification({
+      recipientId,
+      senderId,
+      notification: populated,
+      payload,
+      user,
+      isActiveViewer: viewingNow,
+      broadcastId,
+    }).catch((e) => {
+      console.warn("[notification.service] enqueuePush error:", e?.message || e);
+      return { queued: 0 };
+    });
+
     return {
       ok: true,
       status: socketDelivered ? "delivered" : "sent",
       suppressionReason: null,
       error: null,
       socketDelivered,
+      pushQueued: pushQueueOutcome?.queued || 0,
       notificationId: String(populated._id),
       payload,
     };
@@ -607,6 +647,10 @@ export const getNotifications = async (userId, query = {}) => {
     _id: n._id,
     category: n.category,
     type: n.type,
+    priority: n.priority || "normal",
+    deliveryStatus: n.deliveryStatus || "sent",
+    deliveredAt: n.deliveredAt || null,
+    expiresAt: n.expiresAt || null,
     title: n.title,
     body: n.body,
     data: n.data,
@@ -658,7 +702,7 @@ export const markAsRead = async (userId, notificationId) => {
 
   await NotificationDeliveryLog.updateMany(
     { notificationId: updated._id, status: { $in: ["sent", "delivered"] } },
-    { $set: { status: "read" } },
+    { $set: { status: "read", openedAt: new Date() } },
   ).catch(() => {});
 
   const [unreadCount, categoryCounts] = await Promise.all([
@@ -782,15 +826,76 @@ export const clearReadNotifications = async (userId, category = null) => {
   return { success: true, unreadCount, categoryCounts };
 };
 
+export const markOpened = async (userId, notificationId) => {
+  assertValidObjectId(userId, "Invalid user ID.");
+  assertValidObjectId(notificationId, "Invalid notification ID.");
+  const res = await markAsRead(userId, notificationId);
+  await NotificationDeliveryLog.updateMany(
+    { notificationId: notificationId, recipientId: userId },
+    { $set: { openedAt: new Date(), status: "read" } },
+  ).catch(() => {});
+  return { ...res, opened: true };
+};
+
+export const bulkMarkRead = async (userId, ids = []) => {
+  assertValidObjectId(userId, "Invalid user ID.");
+  const validIds = Array.isArray(ids) ? ids.filter(Boolean).slice(0, 100) : [];
+  for (const id of validIds) {
+    assertValidObjectId(id, "Invalid notification ID.");
+  }
+  if (validIds.length > 0) {
+    await notificationRepo.bulkMarkRead(userId, validIds);
+  }
+  const [unreadCount, categoryCounts] = await Promise.all([
+    notificationRepo.countUnread(userId),
+    notificationRepo.countUnreadByCategory(userId),
+  ]);
+  for (const id of validIds) {
+    io.to(String(userId)).emit("notification:read", { id: String(id) });
+  }
+  io.to(String(userId)).emit("notification:count:updated", {
+    count: unreadCount,
+    categoryCounts,
+  });
+  return { success: true, count: validIds.length, unreadCount, categoryCounts };
+};
+
+export const bulkDeleteNotifications = async (userId, ids = []) => {
+  assertValidObjectId(userId, "Invalid user ID.");
+  const validIds = Array.isArray(ids) ? ids.filter(Boolean).slice(0, 100) : [];
+  for (const id of validIds) {
+    assertValidObjectId(id, "Invalid notification ID.");
+  }
+  if (validIds.length > 0) {
+    await notificationRepo.bulkDelete(userId, validIds);
+  }
+  const [unreadCount, categoryCounts] = await Promise.all([
+    notificationRepo.countUnread(userId),
+    notificationRepo.countUnreadByCategory(userId),
+  ]);
+  for (const id of validIds) {
+    io.to(String(userId)).emit("notification:deleted", { id: String(id) });
+  }
+  io.to(String(userId)).emit("notification:count:updated", {
+    count: unreadCount,
+    categoryCounts,
+  });
+  return { success: true, deletedCount: validIds.length, unreadCount, categoryCounts };
+};
+
 export default {
   dispatchNotification,
+  dispatchNotificationWithOutcome,
   sendNotification,
   getNotifications,
   getUnreadCount,
   markAsRead,
   markAsUnread,
+  markOpened,
   markAllAsRead,
+  bulkMarkRead,
   deleteNotification,
+  bulkDeleteNotifications,
   clearAllNotifications,
   clearReadNotifications,
 };

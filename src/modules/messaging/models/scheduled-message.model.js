@@ -77,9 +77,14 @@ const ScheduledMessageSchema = new mongoose.Schema(
         },
         wrappedKey: { type: String, required: true, maxlength: 2048 },
         iv: { type: String, required: true },
+        keyVersion: { type: Number, default: 1 },
       },
     ],
     groupKeyVersion: { type: Number, default: null },
+    encryptionVersion: { type: Number, default: null },
+    algorithm: { type: String, default: null },
+    senderDeviceId: { type: String, default: null },
+    keyVersion: { type: Number, default: null },
     clientRequestId: { type: String, sparse: true, index: true },
     scheduledFor: { type: Date, required: true },
     status: {
@@ -112,4 +117,5 @@ const ScheduledMessage = mongoose.model(
   "ScheduledMessage",
   ScheduledMessageSchema,
 );
+
 export default ScheduledMessage;

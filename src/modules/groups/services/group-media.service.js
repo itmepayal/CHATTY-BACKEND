@@ -17,8 +17,25 @@ export const uploadImage = async (file) => {
 
 export const uploadAttachment = async (
   file,
-  { isVoice = false, isVideo = false, duration } = {},
+  { isVoice = false, isVideo = false, duration, encryptedMedia = false } = {},
 ) => {
+  if (encryptedMedia) {
+    const up = await uploadFileToCloudinary(file.path, { resource_type: "raw" });
+    if (!up?.public_id || !up?.secure_url) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to upload encrypted attachment.");
+    }
+    return {
+      file: {
+        public_id: up.public_id,
+        url: up.secure_url,
+        name: "encrypted-media.enc",
+        size: file.size,
+        mimeType: "application/octet-stream",
+        resourceType: up.resource_type || "raw",
+      },
+    };
+  }
+
   let voiceDetection = null;
   if (isVoice) {
     voiceDetection = await detectVoiceMedia(file);

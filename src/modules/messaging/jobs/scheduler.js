@@ -6,6 +6,8 @@ import { assertCanMessage } from "../utils/chat-guard.js";
 import { attachLinkPreview } from "../../../shared/utils/link-preview.js";
 import { SCHEDULER_TICK_MS } from "../constants/messages.constants.js";
 import { io } from "../../../infrastructure/socket/socket.js";
+import * as notificationService from "../../notifications/services/notification.service.js";
+import { NOTIFICATION_TYPES } from "../../notifications/models/notification.model.js";
 
 const STRANDED_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_JOB_RETRIES = 3;
@@ -182,6 +184,24 @@ export const startScheduler = () => {
                 groupId: claimed.groupId,
               });
             } catch (_err) {}
+
+            notificationService
+              .dispatchNotification({
+                recipientId: claimed.senderId,
+                senderId: claimed.senderId,
+                allowSelf: true,
+                category: "message",
+                type: NOTIFICATION_TYPES.SCHEDULED_MESSAGE_SENT,
+                title: "Scheduled message sent",
+                body: `Your scheduled group message was delivered`,
+                dedupKey: `sched_sent_${claimed._id}`,
+                data: {
+                  scheduleId: String(claimed._id),
+                  groupId: String(claimed.groupId),
+                  messageId: sentId ? String(sentId) : undefined,
+                },
+              })
+              .catch(() => {});
           } else {
             // Direct 1:1 Scheduled Message delivery
             await assertCanMessage(claimed.senderId, claimed.receiverId);
@@ -245,6 +265,25 @@ export const startScheduler = () => {
                 receiverId: claimed.receiverId,
               });
             } catch (_err) {}
+
+            notificationService
+              .dispatchNotification({
+                recipientId: claimed.senderId,
+                senderId: claimed.senderId,
+                allowSelf: true,
+                category: "message",
+                type: NOTIFICATION_TYPES.SCHEDULED_MESSAGE_SENT,
+                title: "Scheduled message sent",
+                body: "Your scheduled message was delivered",
+                dedupKey: `sched_sent_${claimed._id}`,
+                data: {
+                  scheduleId: String(claimed._id),
+                  peerId: claimed.receiverId ? String(claimed.receiverId) : undefined,
+                  conversationId: claimed.receiverId ? String(claimed.receiverId) : undefined,
+                  messageId: String(message._id),
+                },
+              })
+              .catch(() => {});
           }
         } catch (e) {
           const errMsg = String(e?.message || e).slice(0, 200);
@@ -269,6 +308,26 @@ export const startScheduler = () => {
               groupId: claimed.groupId,
             });
           } catch (_err) {}
+
+          notificationService
+            .dispatchNotification({
+              recipientId: claimed.senderId,
+              senderId: claimed.senderId,
+              allowSelf: true,
+              category: "message",
+              type: NOTIFICATION_TYPES.SCHEDULED_MESSAGE_FAILED,
+              title: "Scheduled message failed",
+              body: `Scheduled message could not be sent: ${errMsg.slice(0, 100)}`,
+              priority: "high",
+              dedupKey: `sched_fail_${claimed._id}`,
+              data: {
+                scheduleId: String(claimed._id),
+                peerId: claimed.receiverId ? String(claimed.receiverId) : undefined,
+                groupId: claimed.groupId ? String(claimed.groupId) : undefined,
+                error: errMsg,
+              },
+            })
+            .catch(() => {});
         }
       }
     } catch (e) {

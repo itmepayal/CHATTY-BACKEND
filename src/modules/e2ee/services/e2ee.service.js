@@ -6,8 +6,13 @@ import * as userKeyRepository from "../../users/repositories/user-key.repository
 import * as groupKeyRepository from "../../groups/repositories/group-key.repository.js";
 import * as deviceKeyRepository from "../repositories/device-key.repository.js";
 import * as deviceLinkRepository from "../repositories/device-link.repository.js";
+import * as mlsRepository from "../repositories/mls.repository.js";
+import Contact from "../../contacts/models/contact.model.js";
+import Session from "../../auth/models/session.model.js";
 import {
+  disconnectUserSession,
   emitToChatViewers,
+  emitToUserSession,
   io,
 } from "../../../infrastructure/socket/socket.js";
 import {
@@ -16,6 +21,7 @@ import {
   MAX_BATCH_PUBLIC_KEYS,
 } from "../constants/e2ee.constants.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
+import { revokePushEndpointsByDevice } from "../../notifications/services/push-outbox.service.js";
 
 export const getStatus = async (userId) => {
   const user = await userKeyRepository.findE2EEStatus(userId);
@@ -41,7 +47,18 @@ export const getStatus = async (userId) => {
 
 export const registerKeys = async (
   userId,
-  { publicKey, encryptedPrivateKey, backupVersion = 1 },
+  {
+    publicKey,
+    encryptedPrivateKey,
+    backupVersion = 1,
+    deviceId,
+    deviceName,
+    platform,
+    keyAlgorithm,
+    supportedProtocols,
+    sessionId,
+    userAgent,
+  },
 ) => {
   const existing = await userKeyRepository.findE2EEStatus(userId);
   if (!existing) {
@@ -50,6 +67,8 @@ export const registerKeys = async (
       E2EE_ERROR_MESSAGES.USER_NOT_FOUND,
     );
   }
+
+  let baseResult = null;
 
   if (existing.publicKey) {
     const isSameKey =
@@ -65,7 +84,7 @@ export const registerKeys = async (
           backupVersion: backupVersion || 1,
         });
 
-        return {
+        baseResult = {
           duplicate: false,
           attachedBackup: true,
           hasPublicKey: true,
@@ -76,62 +95,138 @@ export const registerKeys = async (
           backupVersion: updated.e2eeBackupVersion || 1,
           backupUpdatedAt: updated.e2eeBackupUpdatedAt || null,
         };
+      } else {
+        baseResult = {
+          duplicate: true,
+          hasPublicKey: true,
+          hasKey: true,
+          hasBackup: Boolean(existing.encryptedPrivateKey),
+          publicKey: existing.publicKey,
+          publicKeyUpdatedAt: existing.publicKeyUpdatedAt || null,
+          backupVersion: existing.e2eeBackupVersion || 1,
+          backupUpdatedAt: existing.e2eeBackupUpdatedAt || null,
+        };
       }
-
-      return {
-        duplicate: true,
-        hasPublicKey: true,
-        hasKey: true,
-        hasBackup: Boolean(existing.encryptedPrivateKey),
-        publicKey: existing.publicKey,
-        publicKeyUpdatedAt: existing.publicKeyUpdatedAt || null,
-        backupVersion: existing.e2eeBackupVersion || 1,
-        backupUpdatedAt: existing.e2eeBackupUpdatedAt || null,
-      };
-    }
-
-    // Different key submitted: strictly reject silent identity replacement
-    throw new ApiError(
-      StatusCodes.CONFLICT,
-      E2EE_ERROR_MESSAGES.KEY_ALREADY_EXISTS,
-    );
-  }
-
-  // Atomic initial registration (concurrency safe)
-  const registered = await userKeyRepository.registerInitialKeysAtomic(userId, {
-    publicKey: {
-      kty: "EC",
-      crv: "P-256",
-      x: publicKey.x,
-      y: publicKey.y,
-    },
-    encryptedPrivateKey,
-    backupVersion: backupVersion || 1,
-  });
-
-  if (!registered) {
-    // If update returned null, another request registered concurrently
-    const refreshed = await userKeyRepository.findE2EEStatus(userId);
-    if (refreshed?.publicKey) {
+    } else {
+      // Different key submitted: strictly reject silent identity replacement
       throw new ApiError(
         StatusCodes.CONFLICT,
         E2EE_ERROR_MESSAGES.KEY_ALREADY_EXISTS,
       );
     }
+  } else {
+    // Atomic initial registration (concurrency safe)
+    const registered = await userKeyRepository.registerInitialKeysAtomic(userId, {
+      publicKey: {
+        kty: "EC",
+        crv: "P-256",
+        x: publicKey.x,
+        y: publicKey.y,
+      },
+      encryptedPrivateKey,
+      backupVersion: backupVersion || 1,
+    });
+
+    if (!registered) {
+      // If update returned null, another request registered concurrently
+      const refreshed = await userKeyRepository.findE2EEStatus(userId);
+      if (refreshed?.publicKey) {
+        throw new ApiError(
+          StatusCodes.CONFLICT,
+          E2EE_ERROR_MESSAGES.KEY_ALREADY_EXISTS,
+        );
+      }
+      throw new ApiError(
+        StatusCodes.NOT_FOUND,
+        E2EE_ERROR_MESSAGES.USER_NOT_FOUND,
+      );
+    }
+
+    baseResult = {
+      hasPublicKey: true,
+      hasKey: true,
+      hasBackup: Boolean(registered.encryptedPrivateKey),
+      publicKey: registered.publicKey,
+      publicKeyUpdatedAt: registered.publicKeyUpdatedAt,
+      backupVersion: registered.e2eeBackupVersion || 1,
+      backupUpdatedAt: registered.e2eeBackupUpdatedAt,
+    };
+  }
+
+  if (deviceId) {
+    const device = await registerDevice(userId, {
+      deviceId,
+      publicKey: {
+        kty: "EC",
+        crv: "P-256",
+        x: publicKey.x,
+        y: publicKey.y,
+      },
+      deviceName,
+      platform,
+      keyAlgorithm,
+      supportedProtocols,
+      trusted: true,
+      sessionId,
+      userAgent,
+    });
+    return {
+      ...baseResult,
+      device,
+    };
+  }
+
+  return baseResult;
+};
+
+/**
+ * Verifies that a client's public key (and optional deviceId) matches the registered server identity.
+ */
+export const verifyPublicKey = async (userId, { publicKey, deviceId }) => {
+  const existing = await userKeyRepository.findE2EEStatus(userId);
+  if (!existing) {
     throw new ApiError(
       StatusCodes.NOT_FOUND,
       E2EE_ERROR_MESSAGES.USER_NOT_FOUND,
     );
   }
 
+  const hasPublicKey = Boolean(existing.publicKey);
+  const matchesAccountKey = Boolean(
+    existing.publicKey &&
+      existing.publicKey.kty === publicKey.kty &&
+      existing.publicKey.crv === publicKey.crv &&
+      existing.publicKey.x === publicKey.x &&
+      existing.publicKey.y === publicKey.y,
+  );
+
+  let matchesDeviceKey = null;
+  let deviceRevoked = false;
+  if (deviceId) {
+    const dev = await deviceKeyRepository.findDeviceByUserAndId(userId, deviceId);
+    deviceRevoked = Boolean(dev?.isRevoked);
+    matchesDeviceKey = Boolean(
+      dev &&
+        !dev.isRevoked &&
+        dev.publicKey &&
+        dev.publicKey.kty === publicKey.kty &&
+        dev.publicKey.crv === publicKey.crv &&
+        dev.publicKey.x === publicKey.x &&
+        dev.publicKey.y === publicKey.y,
+    );
+  }
+
+  const verified = deviceId
+    ? matchesAccountKey && matchesDeviceKey === true
+    : matchesAccountKey;
+
   return {
-    hasPublicKey: true,
-    hasKey: true,
-    hasBackup: Boolean(registered.encryptedPrivateKey),
-    publicKey: registered.publicKey,
-    publicKeyUpdatedAt: registered.publicKeyUpdatedAt,
-    backupVersion: registered.e2eeBackupVersion || 1,
-    backupUpdatedAt: registered.e2eeBackupUpdatedAt,
+    verified,
+    hasPublicKey,
+    matchesAccountKey,
+    ...(deviceId ? { matchesDeviceKey, deviceRevoked } : {}),
+    publicKeyUpdatedAt: existing.publicKeyUpdatedAt || null,
+    backupVersion: existing.encryptedPrivateKey ? existing.e2eeBackupVersion || 1 : null,
   };
 };
 
@@ -386,12 +481,35 @@ export const getPublicKeysBatch = async (userIds) => {
  */
 export const registerDevice = async (
   userId,
-  { deviceId, publicKey, deviceName },
+  {
+    deviceId,
+    publicKey,
+    deviceName,
+    platform,
+    keyAlgorithm,
+    signedPreKey,
+    oneTimePreKeys,
+    supportedProtocols,
+    mlsSignatureKey,
+    mlsCredentialType,
+    mlsCiphersuite,
+    trusted = true,
+    sessionId,
+    userAgent,
+  },
 ) => {
   if (deviceId === "device-session-fallback") {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       "Static fallback device ID is not permitted.",
+    );
+  }
+
+  // Reject any accidental private key coordinate ("d") before persistence
+  if (publicKey && typeof publicKey === "object" && "d" in publicKey) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Private key material must never be uploaded to the server.",
     );
   }
 
@@ -428,6 +546,8 @@ export const registerDevice = async (
     }
   }
 
+  const isBrandNewDevice = !existing;
+
   const device = await deviceKeyRepository.upsertDeviceKey(userId, {
     deviceId,
     publicKey: {
@@ -437,20 +557,49 @@ export const registerDevice = async (
       y: publicKey.y,
     },
     deviceName,
+    platform,
+    keyAlgorithm,
+    signedPreKey,
+    oneTimePreKeys,
+    supportedProtocols,
+    mlsSignatureKey,
+    mlsCredentialType,
+    mlsCiphersuite,
+    trusted,
+    sessionId,
+    userAgent,
   });
 
   try {
     io.to(String(userId)).emit("e2ee:device:registered", {
       deviceId: device.deviceId,
       deviceName: device.deviceName,
+      platform: device.platform || "unknown",
       publicKey: device.publicKey,
+      supportedProtocols: device.supportedProtocols || ["legacy-v2"],
       createdAt: device.createdAt,
     });
-    void emitToChatViewers(userId, "e2ee:device:changed", {
+    const deviceChangedPayload = {
       userId: String(userId),
       type: "registered",
       deviceId: device.deviceId,
-    });
+      deviceName: device.deviceName,
+      platform: device.platform || "unknown",
+    };
+    void emitToChatViewers(userId, "e2ee:device:changed", deviceChangedPayload);
+
+    if (isBrandNewDevice) {
+      const watchers = await Contact.find({ contactId: userId })
+        .select("ownerId")
+        .lean()
+        .catch(() => []);
+      for (const w of watchers) {
+        const oid = String(w.ownerId || "");
+        if (oid && oid !== String(userId)) {
+          io.to(oid).emit("e2ee:device:changed", deviceChangedPayload);
+        }
+      }
+    }
   } catch (err) {
     console.warn(
       "[e2ee] Failed to emit device:registered socket event:",
@@ -458,14 +607,100 @@ export const registerDevice = async (
     );
   }
 
+  if (isBrandNewDevice) {
+    notificationService
+      .dispatchNotification({
+        recipientId: userId,
+        category: "security",
+        type: "security_new_device",
+        title: "New Encryption Device Added",
+        body: `${device.deviceName || device.deviceId} was registered for encrypted messaging.`,
+        priority: "high",
+        data: {
+          deviceId: device.deviceId,
+          deviceName: device.deviceName || null,
+          platform: device.platform || "unknown",
+        },
+      })
+      .catch(() => {});
+  }
+
   return {
     deviceId: device.deviceId,
     deviceName: device.deviceName,
+    platform: device.platform || "unknown",
+    keyAlgorithm: device.keyAlgorithm || "ECDH-P256",
+    signedPreKey: device.signedPreKey || null,
+    oneTimePreKeysCount: Array.isArray(device.oneTimePreKeys)
+      ? device.oneTimePreKeys.length
+      : 0,
+    supportedProtocols: device.supportedProtocols || ["legacy-v2"],
+    mlsSignatureKey: device.mlsSignatureKey || null,
+    mlsCredentialType: device.mlsCredentialType || null,
+    mlsCiphersuite: device.mlsCiphersuite || null,
     publicKey: device.publicKey,
     keyVersion: device.keyVersion || 1,
     isRevoked: device.isRevoked,
+    revokedAt: device.revokedAt || null,
     lastActiveAt: device.lastActiveAt,
     createdAt: device.createdAt,
+  };
+};
+
+export const renameDevice = async (userId, deviceId, deviceName) => {
+  const cleanName = String(deviceName || "").trim();
+  if (!cleanName) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Device name is required.");
+  }
+
+  const existing = await deviceKeyRepository.findDeviceByUserAndId(
+    userId,
+    deviceId,
+  );
+  if (!existing) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Device not found.");
+  }
+  if (existing.isRevoked) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Revoked devices cannot be renamed.",
+    );
+  }
+
+  const updated = await deviceKeyRepository.renameDeviceByUserAndId(
+    userId,
+    deviceId,
+    cleanName,
+  );
+  if (!updated) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Device not found.");
+  }
+
+  try {
+    const payload = {
+      userId: String(userId),
+      type: "renamed",
+      deviceId: updated.deviceId,
+      deviceName: updated.deviceName,
+      platform: updated.platform || "unknown",
+    };
+    io.to(String(userId)).emit("e2ee:device:changed", payload);
+    void emitToChatViewers(userId, "e2ee:device:changed", payload);
+  } catch (err) {
+    console.warn(
+      "[e2ee] Failed to emit device renamed socket event:",
+      err?.message,
+    );
+  }
+
+  return {
+    deviceId: updated.deviceId,
+    deviceName: updated.deviceName,
+    platform: updated.platform || "unknown",
+    keyVersion: updated.keyVersion || 1,
+    isRevoked: Boolean(updated.isRevoked),
+    lastActiveAt: updated.lastActiveAt,
+    createdAt: updated.createdAt,
   };
 };
 
@@ -508,9 +743,16 @@ export const getDevices = async (userId, { includeRevoked = false } = {}) => {
     devices: devices.map((d) => ({
       deviceId: d.deviceId,
       deviceName: d.deviceName,
+      platform: d.platform || "unknown",
+      keyAlgorithm: d.keyAlgorithm || "ECDH-P256",
+      supportedProtocols: d.supportedProtocols || ["legacy-v2"],
+      mlsSignatureKey: d.mlsSignatureKey || null,
+      mlsCredentialType: d.mlsCredentialType || null,
+      mlsCiphersuite: d.mlsCiphersuite || null,
       publicKey: d.publicKey,
       keyVersion: d.keyVersion || 1,
       isRevoked: Boolean(d.isRevoked),
+      revokedAt: d.revokedAt || null,
       lastActiveAt: d.lastActiveAt,
       createdAt: d.createdAt,
     })),
@@ -521,15 +763,59 @@ export const getDevices = async (userId, { includeRevoked = false } = {}) => {
  * Revokes a device so it is no longer included in message key envelope wrapping.
  * Emits real-time notification to the user's active devices.
  */
-export const revokeDevice = async (userId, deviceId) => {
+export const revokeDevice = async (
+  userId,
+  deviceId,
+  { callerSessionId = null } = {},
+) => {
+  const existing = await deviceKeyRepository.findDeviceByUserAndId(
+    userId,
+    deviceId,
+  );
+  if (!existing) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Device not found.");
+  }
+
   const updated = await deviceKeyRepository.revokeDevice(userId, deviceId);
   if (!updated) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Device not found.");
   }
 
+  // Revoke linked login session when removing another device/session
+  let sessionRevoked = false;
+  const shouldRevokeSession =
+    existing.sessionId &&
+    (!callerSessionId || String(existing.sessionId) !== String(callerSessionId));
+  if (shouldRevokeSession) {
+    try {
+      const sessRes = await Session.updateOne(
+        { _id: existing.sessionId, userId, revoked: false },
+        { $set: { revoked: true, revokedAt: new Date() } },
+      );
+      sessionRevoked = Boolean(sessRes?.modifiedCount);
+      await emitToUserSession(userId, existing.sessionId, "session:revoked", {
+        sessionId: String(existing.sessionId),
+      });
+      await disconnectUserSession(userId, existing.sessionId);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  // Immediately revoke unused MLS KeyPackages & push endpoints for this device.
+  await Promise.all([
+    mlsRepository.revokeKeyPackagesForDevice(userId, deviceId).catch(() => {}),
+    revokePushEndpointsByDevice(userId, updated.deviceId, "device_revoked").catch(() => {}),
+  ]);
+
   try {
     io.to(String(userId)).emit("e2ee:device:revoked", {
       deviceId: updated.deviceId,
+      revokedAt: updated.lastActiveAt || new Date(),
+    });
+    io.to(String(userId)).emit("device:revoked", {
+      deviceId: updated.deviceId,
+      id: updated.deviceId,
       revokedAt: updated.lastActiveAt || new Date(),
     });
     void emitToChatViewers(userId, "e2ee:device:changed", {
@@ -550,15 +836,22 @@ export const revokeDevice = async (userId, deviceId) => {
       category: "security",
       type: "security_device_unlinked",
       title: "Device Unlinked",
-      body: `Device ${updated.deviceName || updated.deviceId} was unlinked`,
-      priority: "normal",
+      body: `Device ${updated.deviceName || updated.deviceId} was revoked`,
+      priority: "high",
       data: { deviceId: updated.deviceId },
     })
     .catch(() => {});
 
+  const remainingDevices = await deviceKeyRepository
+    .findTrustedDevicesForUser(userId)
+    .catch(() => []);
+
   return {
     revoked: true,
+    id: updated.deviceId,
     deviceId: updated.deviceId,
+    sessionRevoked,
+    needsKeyRotation: remainingDevices.length > 0,
   };
 };
 
@@ -781,6 +1074,24 @@ export const requestDeviceLink = async (
       err?.message,
     );
   }
+
+  notificationService
+    .dispatchNotification({
+      recipientId: userId,
+      allowSelf: true,
+      category: "security",
+      type: "security_device_link_requested",
+      title: "Device Approval Request",
+      body: `${deviceName || "A new device"} requested permission to link to your account.`,
+      priority: "high",
+      dedupKey: `dev_link_req_${linkSessionId}`,
+      data: {
+        linkSessionId,
+        newDeviceId: deviceId,
+        newDeviceName: deviceName || "New Device",
+      },
+    })
+    .catch(() => {});
 
   return {
     linkSessionId,

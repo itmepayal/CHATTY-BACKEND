@@ -45,6 +45,52 @@ async function runTests() {
     const bobId = String(bobUser._id);
     const charlieId = String(charlieUser._id);
 
+    await testCase("Favorites API is authenticated, isolated, and returns safe saved profiles", async () => {
+      const unauthenticated = await request(env.app).get("/api/v1/users/favorites");
+      assert.equal(unauthenticated.status, 401);
+
+      const add = await request(env.app)
+        .post(`/api/v1/users/${bobId}/favorite`)
+        .set("Cookie", aliceCookies);
+      assert.equal(add.status, 200, JSON.stringify(add.body));
+      const duplicate = await request(env.app)
+        .post(`/api/v1/users/${bobId}/favorite`)
+        .set("Cookie", aliceCookies);
+      assert.equal(duplicate.status, 200);
+
+      const list = await request(env.app)
+        .get("/api/v1/users/favorites")
+        .set("Cookie", aliceCookies);
+      assert.equal(list.status, 200, JSON.stringify(list.body));
+      assert.equal(list.body.data.count, 1);
+      assert.equal(String(list.body.data.favorites[0].id || list.body.data.favorites[0]._id), bobId);
+      assert.equal("email" in list.body.data.favorites[0], false);
+
+      const isolated = await request(env.app)
+        .get("/api/v1/users/favorites")
+        .set("Cookie", charlie.cookies);
+      assert.equal(isolated.status, 200);
+      assert.equal(isolated.body.data.count, 0);
+
+      const self = await request(env.app)
+        .post(`/api/v1/users/${aliceId}/favorite`)
+        .set("Cookie", aliceCookies);
+      assert.equal(self.status, 400);
+      const invalid = await request(env.app)
+        .post("/api/v1/users/not-an-id/favorite")
+        .set("Cookie", aliceCookies);
+      assert.equal(invalid.status, 400);
+
+      const remove = await request(env.app)
+        .delete(`/api/v1/users/${bobId}/favorite`)
+        .set("Cookie", aliceCookies);
+      assert.equal(remove.status, 200);
+      const empty = await request(env.app)
+        .get("/api/v1/users/favorites")
+        .set("Cookie", aliceCookies);
+      assert.equal(empty.body.data.count, 0);
+    });
+
     // Setup contacts: Alice adds Bob as contact, Bob does NOT add Alice
     await Contact.deleteMany({});
     await Contact.create({

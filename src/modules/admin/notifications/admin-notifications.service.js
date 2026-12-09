@@ -8,6 +8,9 @@ import AdminAuditLog from "../audit/models/admin-audit-log.model.js";
 import { NotificationBroadcast } from "../../notifications/models/notification-broadcast.model.js";
 import { NotificationDeliveryLog } from "../../notifications/models/notification-delivery-log.model.js";
 import { NotificationPolicy } from "../../notifications/models/notification-policy.model.js";
+import { NotificationOutbox } from "../../notifications/models/notification-outbox.model.js";
+import { PushEndpoint } from "../../notifications/models/push-endpoint.model.js";
+import { getPushWorkerStatus } from "../../notifications/services/push-outbox.service.js";
 import {
   executeBroadcast,
   getNotificationPolicy,
@@ -116,6 +119,11 @@ export const getNotificationControlCenterOverview = async (query = {}) => {
     auditBroadcastCount,
     policy,
     trends,
+    outboxBreakdownAgg,
+    endpointsByPlatformAgg,
+    invalidEndpointCount,
+    openedCount,
+    pushChannelAgg,
   ] = await Promise.all([
     Notification.countDocuments({}),
     Notification.countDocuments({ isRead: false }),
@@ -140,6 +148,17 @@ export const getNotificationControlCenterOverview = async (query = {}) => {
     AdminAuditLog.countDocuments({ action: "notification.broadcast" }),
     getNotificationPolicy(),
     buildNotificationTrends({ start: rangeStart, end: now, rangeKey }),
+    NotificationOutbox.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+    PushEndpoint.aggregate([
+      { $match: { isActive: true, isRevoked: false } },
+      { $group: { _id: "$platform", count: { $sum: 1 } } },
+    ]),
+    PushEndpoint.countDocuments({ isRevoked: true }),
+    NotificationDeliveryLog.countDocuments({ openedAt: { $ne: null } }),
+    NotificationDeliveryLog.aggregate([
+      { $match: { channel: { $in: ["fcm", "web_push"] } } },
+      { $group: { _id: { channel: "$channel", status: "$status" }, count: { $sum: 1 } } },
+    ]),
   ]);
 
   const deliveryStats = {
@@ -229,13 +248,35 @@ export const getNotificationControlCenterOverview = async (query = {}) => {
     finalBroadcastTotal = auditBroadcastCount;
   }
 
+  const outboxStats = Object.fromEntries(
+    (outboxBreakdownAgg || []).map((o) => [o._id, o.count]),
+  );
+  const endpointsByPlatform = Object.fromEntries(
+    (endpointsByPlatformAgg || []).map((e) => [e._id, e.count]),
+  );
+  const pushTracked = Array.isArray(pushChannelAgg) && pushChannelAgg.length > 0;
+  let pushAcceptedCount = 0;
+  let pushFailedCount = 0;
+  for (const row of pushChannelAgg || []) {
+    if (row._id?.status === "delivered" || row._id?.status === "sent" || row._id?.status === "read") {
+      pushAcceptedCount += row.count;
+    } else if (row._id?.status === "failed") {
+      pushFailedCount += row.count;
+    }
+  }
+  const openRatePercent =
+    totalInApp > 0 ? Number(((openedCount / totalInApp) * 100).toFixed(1)) : 0;
+
   return {
     range: rangeKey,
     policy,
+    workerStatus: getPushWorkerStatus(),
     summary: {
       totalInApp,
       readCount,
       unreadCount,
+      openedCount,
+      openRatePercent,
       readRatePercent:
         totalInApp > 0 ? Number(((readCount / totalInApp) * 100).toFixed(1)) : 0,
       sent24h,
@@ -248,15 +289,17 @@ export const getNotificationControlCenterOverview = async (query = {}) => {
       failureRate,
       deliveryBreakdown: deliveryStats,
       byCategory: Object.fromEntries(byCategory.map((c) => [c._id, c.count])),
-      // Web Push browser receipts are not tracked by Chatty backend
-      pushDeliveryCount: null,
-      pushFailureCount: null,
+      pushDeliveryCount: pushTracked ? pushAcceptedCount : null,
+      pushFailureCount: pushTracked ? pushFailedCount : null,
+      invalidTokenCount: invalidEndpointCount,
+      outboxStats,
+      endpointsByPlatform,
     },
     dataAvailability: {
       inAppTracked: true,
       broadcastDeliveryTracked: trackedAttempts > 0,
-      webPushDeliveryTracked: false,
-      note: "In-app persistence & active Socket.IO delivery telemetry are tracked on the server; external browser Web Push receipts are not tracked.",
+      webPushDeliveryTracked: pushTracked,
+      note: "Provider-accepted FCM/WebPush deliveries, retries, invalid tokens, and notification opens are tracked via the Notification Outbox; final OS display receipts depend on device connectivity.",
     },
     trends,
     broadcasts: {

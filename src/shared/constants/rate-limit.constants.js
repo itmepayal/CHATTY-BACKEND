@@ -97,6 +97,11 @@ export const RATE_LIMIT_CONFIG = Object.freeze({
     max: Number(process.env.E2EE_LINK_REQUEST_MAX) || 15,
     message: "Too many device linking requests. Please wait and try again.",
   }),
+  DEVICE_LINK_REQUEST_IP: Object.freeze({
+    windowMs: Number(process.env.DEVICE_LINK_REQUEST_IP_WINDOW_MS) || 10 * 60_000,
+    max: Number(process.env.DEVICE_LINK_REQUEST_IP_MAX) || 30,
+    message: "Too many device link requests from this network. Please try again later.",
+  }),
   E2EE_LINK_PIN_LOOKUP: Object.freeze({
     windowMs: Number(process.env.E2EE_LINK_PIN_WINDOW_MS) || 10 * 60_000,
     max: Number(process.env.E2EE_LINK_PIN_MAX) || 5,
@@ -108,6 +113,16 @@ export const RATE_LIMIT_CONFIG = Object.freeze({
     max: Number(process.env.E2EE_LINK_APPROVE_MAX) || 10,
     message:
       "Too many device link approval attempts. Please wait and try again.",
+  }),
+  E2EE_KEY_PACKAGES: Object.freeze({
+    windowMs: Number(process.env.E2EE_KEY_PACKAGES_WINDOW_MS) || 60_000,
+    max: Number(process.env.E2EE_KEY_PACKAGES_MAX) || 120,
+    message: "Too many MLS KeyPackage requests. Please slow down.",
+  }),
+  E2EE_MLS_RELAY: Object.freeze({
+    windowMs: Number(process.env.E2EE_MLS_RELAY_WINDOW_MS) || 60_000,
+    max: Number(process.env.E2EE_MLS_RELAY_MAX) || 180,
+    message: "Too many MLS protocol relay requests. Please slow down.",
   }),
   CALL_HISTORY: Object.freeze({
     windowMs: 60_000,

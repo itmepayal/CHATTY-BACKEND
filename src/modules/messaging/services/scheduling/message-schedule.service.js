@@ -16,10 +16,14 @@ import {
 import {
   parseBool,
   assertValidCipher,
+  parseEncryptionVersion,
+  assertValidAlgorithm,
   MAX_CIPHERTEXT_LENGTH,
   sanitizeAndValidateEnvelopes,
 } from "../../utils/e2ee.js";
 import { MAX_TEXT_LENGTH } from "../../constants/messages.constants.js";
+import * as notificationService from "../../../notifications/services/notification.service.js";
+import { NOTIFICATION_TYPES } from "../../../notifications/models/notification.model.js";
 
 const validateScheduleTime = (when) => {
   if (
@@ -44,6 +48,10 @@ export const scheduleMessage = async (
     iv,
     keyEnvelopes,
     groupKeyVersion,
+    encryptionVersion,
+    algorithm,
+    senderDeviceId,
+    keyVersion,
     scheduledFor,
     clientRequestId,
     groupId: explicitGroupId,
@@ -180,6 +188,10 @@ export const scheduleMessage = async (
       ? {
           e2ee: true,
           iv,
+          encryptionVersion: parseEncryptionVersion(encryptionVersion, true),
+          ...(algorithm ? { algorithm: assertValidAlgorithm(algorithm, true) } : {}),
+          ...(senderDeviceId ? { senderDeviceId: String(senderDeviceId) } : {}),
+          ...(keyVersion != null ? { keyVersion: Number(keyVersion) } : {}),
           ...(finalMessageType === "group"
             ? {
                 groupKeyVersion:
@@ -228,6 +240,10 @@ export const updateScheduled = async (
     iv,
     keyEnvelopes,
     groupKeyVersion,
+    encryptionVersion,
+    algorithm,
+    senderDeviceId,
+    keyVersion,
     scheduledFor,
   } = {},
 ) => {
@@ -269,6 +285,14 @@ export const updateScheduled = async (
     if (wantsE2EE) {
       updates.e2ee = true;
       if (iv) updates.iv = iv;
+      if (encryptionVersion != null) {
+        updates.encryptionVersion = parseEncryptionVersion(encryptionVersion, true);
+      }
+      if (algorithm) {
+        updates.algorithm = assertValidAlgorithm(algorithm, true);
+      }
+      if (senderDeviceId) updates.senderDeviceId = String(senderDeviceId);
+      if (keyVersion != null) updates.keyVersion = Number(keyVersion);
       if (existing.messageType === "group") {
         if (groupKeyVersion != null)
           updates.groupKeyVersion = Number(groupKeyVersion);
@@ -287,6 +311,7 @@ export const updateScheduled = async (
               userId: toObjectId(env.userId),
               wrappedKey: String(env.wrappedKey),
               iv: String(env.iv),
+              keyVersion: Number(env.keyVersion || 1),
             });
           }
         }
@@ -390,6 +415,13 @@ export const sendScheduledNow = async (userId, scheduleId) => {
           ...(claimed.groupKeyVersion != null
             ? { keyVersion: String(claimed.groupKeyVersion) }
             : {}),
+          ...(claimed.encryptionVersion != null
+            ? { encryptionVersion: claimed.encryptionVersion }
+            : {}),
+          ...(claimed.algorithm ? { algorithm: claimed.algorithm } : {}),
+          ...(claimed.senderDeviceId
+            ? { senderDeviceId: claimed.senderDeviceId }
+            : {}),
         },
       });
 
@@ -408,6 +440,24 @@ export const sendScheduledNow = async (userId, scheduleId) => {
         });
       } catch (_err) {}
 
+      notificationService
+        .dispatchNotification({
+          recipientId: claimed.senderId,
+          senderId: claimed.senderId,
+          allowSelf: true,
+          category: "message",
+          type: NOTIFICATION_TYPES.SCHEDULED_MESSAGE_SENT,
+          title: "Scheduled message sent",
+          body: "Your scheduled group message was sent",
+          dedupKey: `sched_sent_${claimed._id}`,
+          data: {
+            scheduleId: String(claimed._id),
+            groupId: String(claimed.groupId),
+            messageId: sentId ? String(sentId) : undefined,
+          },
+        })
+        .catch(() => {});
+
       return { doc: claimed, message: "Scheduled message sent immediately." };
     } else {
       await assertCanMessage(claimed.senderId, claimed.receiverId);
@@ -419,6 +469,16 @@ export const sendScheduledNow = async (userId, scheduleId) => {
           text: claimed.text,
           e2ee: Boolean(claimed.e2ee),
           ...(claimed.iv ? { iv: claimed.iv } : {}),
+          ...(claimed.encryptionVersion != null
+            ? { encryptionVersion: claimed.encryptionVersion }
+            : {}),
+          ...(claimed.algorithm ? { algorithm: claimed.algorithm } : {}),
+          ...(claimed.senderDeviceId
+            ? { senderDeviceId: claimed.senderDeviceId }
+            : {}),
+          ...(claimed.keyVersion != null
+            ? { keyVersion: claimed.keyVersion }
+            : {}),
           ...(claimed.e2ee &&
           Array.isArray(claimed.keyEnvelopes) &&
           claimed.keyEnvelopes.length > 0
@@ -442,6 +502,25 @@ export const sendScheduledNow = async (userId, scheduleId) => {
         });
       } catch (_err) {}
 
+      notificationService
+        .dispatchNotification({
+          recipientId: claimed.senderId,
+          senderId: claimed.senderId,
+          allowSelf: true,
+          category: "message",
+          type: NOTIFICATION_TYPES.SCHEDULED_MESSAGE_SENT,
+          title: "Scheduled message sent",
+          body: "Your scheduled message was delivered",
+          dedupKey: `sched_sent_${claimed._id}`,
+          data: {
+            scheduleId: String(claimed._id),
+            peerId: claimed.receiverId ? String(claimed.receiverId) : undefined,
+            conversationId: claimed.receiverId ? String(claimed.receiverId) : undefined,
+            messageId: String(message._id),
+          },
+        })
+        .catch(() => {});
+
       return { doc: claimed, message: "Scheduled message sent immediately." };
     }
   } catch (err) {
@@ -458,6 +537,25 @@ export const sendScheduledNow = async (userId, scheduleId) => {
         groupId: claimed.groupId,
       });
     } catch (_err) {}
+    notificationService
+      .dispatchNotification({
+        recipientId: claimed.senderId,
+        senderId: claimed.senderId,
+        allowSelf: true,
+        category: "message",
+        type: NOTIFICATION_TYPES.SCHEDULED_MESSAGE_FAILED,
+        title: "Scheduled message failed",
+        body: `Scheduled message failed: ${errMsg.slice(0, 100)}`,
+        priority: "high",
+        dedupKey: `sched_fail_${claimed._id}`,
+        data: {
+          scheduleId: String(claimed._id),
+          peerId: claimed.receiverId ? String(claimed.receiverId) : undefined,
+          groupId: claimed.groupId ? String(claimed.groupId) : undefined,
+          error: errMsg,
+        },
+      })
+      .catch(() => {});
     throw err;
   }
 };

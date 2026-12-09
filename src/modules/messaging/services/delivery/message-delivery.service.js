@@ -96,24 +96,46 @@ export const deliverMessage = async ({ senderId, receiverId, data }) => {
     try {
       const senderUser = await User.findById(senderId).select("fullName username").lean();
       const senderName = senderUser?.fullName || senderUser?.username || "Someone";
+      const isE2EE = Boolean(data?.e2ee || data?.encrypted);
       let notifType = "message_received";
-      let title = senderName;
-      let body = "New message";
+      let title = isE2EE ? "New message" : senderName;
+      let body = isE2EE ? "You received a new encrypted message." : "New message";
 
       let notifCategory = "message";
 
       if (data?.storyReply || data?.messageType === "story_reply") {
         notifType = "story_reply";
         notifCategory = "story";
-        title = `${senderName} replied to your story`;
-        body = data?.text ? (data.text.length > 80 ? `${data.text.slice(0, 80)}…` : data.text) : "Replied to your story";
+        title = isE2EE ? "New story reply" : `${senderName} replied to your story`;
+        body = isE2EE
+          ? "You received a new encrypted reply to your story."
+          : data?.text
+            ? data.text.length > 80
+              ? `${data.text.slice(0, 80)}…`
+              : data.text
+            : "Replied to your story";
       } else if (data?.replyTo) {
         notifType = "message_reply";
-        title = `${senderName} replied to your message`;
+        title = isE2EE ? "New message" : `${senderName} replied to your message`;
+      } else if (!isE2EE && typeof data?.text === "string" && data.text.includes("@")) {
+        const receiverUser = await User.findById(receiverId).select("username").lean();
+        if (
+          receiverUser?.username &&
+          new RegExp(`@${receiverUser.username}\\b`, "i").test(data.text)
+        ) {
+          notifType = "message_mention";
+          title = `${senderName} mentioned you`;
+        }
       }
 
       if (notifType !== "story_reply") {
-        if (data?.image?.url) {
+        if (isE2EE) {
+          if (data?.encryptedMedia || data?.image?.url || data?.video?.url || data?.audio?.url || data?.file?.url) {
+            notifType = "media_received";
+          }
+          title = "New message";
+          body = "You received a new encrypted message.";
+        } else if (data?.image?.url) {
           notifType = "media_received";
           body = "Sent a photo";
         } else if (data?.video?.url) {
@@ -134,8 +156,6 @@ export const deliverMessage = async ({ senderId, receiverId, data }) => {
         } else if (data?.gift?.name) {
           notifType = "gift_received";
           body = `Sent you a gift: ${data.gift.icon || "🎁"} ${data.gift.name}`;
-        } else if (data?.e2ee || data?.encrypted) {
-          body = "New encrypted message";
         } else if (data?.text) {
           body = data.text.length > 80 ? `${data.text.slice(0, 80)}…` : data.text;
         }
@@ -148,10 +168,13 @@ export const deliverMessage = async ({ senderId, receiverId, data }) => {
         type: notifType,
         title,
         body,
+        dedupKey: `dm_${String(message._id)}`,
+        isActiveViewer: Boolean(viewing),
         data: {
           conversationId: String(senderId),
           peerId: String(senderId),
           messageId: String(message._id),
+          isE2EE,
         },
       }).catch((e) => console.error("[deliverMessage] notification dispatch error:", e?.message));
     } catch (_err) {}

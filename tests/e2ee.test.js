@@ -526,6 +526,150 @@ async function runE2EETests() {
       recordResult("MultiDevice", "Message sent with multi-device keyEnvelopes persists and returns envelopes", true, pass, pass);
     }
 
+    // 7.8 Register identity key + device in one idempotent call & verify-public-key endpoint
+    {
+      await request(app)
+        .post("/api/v1/e2ee/reset")
+        .set("Cookie", charlie.cookies)
+        .send({ password: TEST_PASSWORD, confirm: "RESET_E2EE_IDENTITY" });
+
+      const combinedRes = await request(app)
+        .post("/api/v1/e2ee/keys")
+        .set("Cookie", charlie.cookies)
+        .send({
+          publicKey: samplePublicKeyB,
+          encryptedPrivateKey: sampleEncryptedPrivateKey,
+          deviceId: "charlie-primary-001",
+          deviceName: "Charlie Pixel",
+          platform: "android",
+        });
+
+      const repeatRes = await request(app)
+        .post("/api/v1/e2ee/keys")
+        .set("Cookie", charlie.cookies)
+        .send({
+          publicKey: samplePublicKeyB,
+          encryptedPrivateKey: sampleEncryptedPrivateKey,
+          deviceId: "charlie-primary-001",
+          deviceName: "Charlie Pixel",
+          platform: "android",
+        });
+
+      const conflictRes = await request(app)
+        .post("/api/v1/e2ee/keys")
+        .set("Cookie", charlie.cookies)
+        .send({
+          publicKey: samplePublicKeyA,
+          encryptedPrivateKey: sampleEncryptedPrivateKey,
+          deviceId: "charlie-primary-001",
+        });
+
+      const verifyMatchRes = await request(app)
+        .post("/api/v1/e2ee/verify-public-key")
+        .set("Cookie", charlie.cookies)
+        .send({
+          publicKey: samplePublicKeyB,
+          deviceId: "charlie-primary-001",
+        });
+
+      const verifyMismatchRes = await request(app)
+        .post("/api/v1/e2ee/verify-public-key")
+        .set("Cookie", charlie.cookies)
+        .send({
+          publicKey: samplePublicKeyA,
+          deviceId: "charlie-primary-001",
+        });
+
+      const pass =
+        combinedRes.status === 201 &&
+        combinedRes.body?.data?.device?.deviceId === "charlie-primary-001" &&
+        repeatRes.status === 200 &&
+        conflictRes.status === 409 &&
+        verifyMatchRes.status === 200 &&
+        verifyMatchRes.body?.data?.verified === true &&
+        verifyMatchRes.body?.data?.matchesAccountKey === true &&
+        verifyMatchRes.body?.data?.matchesDeviceKey === true &&
+        verifyMismatchRes.status === 200 &&
+        verifyMismatchRes.body?.data?.verified === false &&
+        verifyMismatchRes.body?.data?.matchesAccountKey === false;
+
+      recordResult(
+        "Registration & Verification",
+        "POST /e2ee/keys registers key+device idempotently (409 on conflict) and POST /verify-public-key verifies accurately",
+        true,
+        pass,
+        pass,
+      );
+    }
+
+    // 7.9 Device rename (PATCH /api/v1/e2ee/devices/:deviceId) and public signedPreKey/oneTimePreKeys
+    {
+      const renameRes = await request(app)
+        .patch("/api/v1/e2ee/devices/charlie-primary-001")
+        .set("Cookie", charlie.cookies)
+        .send({ deviceName: "Charlie Renamed Pixel 9" });
+
+      const emptyRenameRes = await request(app)
+        .patch("/api/v1/e2ee/devices/charlie-primary-001")
+        .set("Cookie", charlie.cookies)
+        .send({ deviceName: "   " });
+
+      const prekeyRes = await request(app)
+        .post("/api/v1/e2ee/devices")
+        .set("Cookie", charlie.cookies)
+        .send({
+          deviceId: "charlie-prekey-002",
+          publicKey: samplePublicKeyB,
+          deviceName: "Charlie Chrome",
+          platform: "web",
+          signedPreKey: {
+            keyId: 1,
+            publicKey: samplePublicKeyB,
+            signature: "signed-prekey-sig-placeholder",
+          },
+          oneTimePreKeys: [{ keyId: 101, publicKey: samplePublicKeyB }],
+        });
+
+      const badPrivatePrekeyRes = await request(app)
+        .post("/api/v1/e2ee/devices")
+        .set("Cookie", charlie.cookies)
+        .send({
+          deviceId: "charlie-bad-003",
+          publicKey: samplePublicKeyB,
+          signedPreKey: {
+            keyId: 2,
+            publicKey: { ...samplePublicKeyB, d: "leaked-private" },
+          },
+        });
+
+      await request(app)
+        .delete("/api/v1/e2ee/devices/charlie-prekey-002")
+        .set("Cookie", charlie.cookies);
+
+      const revokedRenameRes = await request(app)
+        .patch("/api/v1/e2ee/devices/charlie-prekey-002")
+        .set("Cookie", charlie.cookies)
+        .send({ deviceName: "ShouldFail" });
+
+      const pass =
+        renameRes.status === 200 &&
+        renameRes.body?.data?.deviceName === "Charlie Renamed Pixel 9" &&
+        emptyRenameRes.status === 400 &&
+        prekeyRes.status === 201 &&
+        prekeyRes.body?.data?.signedPreKey?.keyId === 1 &&
+        prekeyRes.body?.data?.oneTimePreKeysCount === 1 &&
+        badPrivatePrekeyRes.status === 400 &&
+        revokedRenameRes.status === 403;
+
+      recordResult(
+        "MultiDevice",
+        "PATCH rename device, prekey bundle public-key enforcement, and revoked device rename 403",
+        true,
+        pass,
+        pass,
+      );
+    }
+
   } catch (err) {
     console.error("Unhandled error in E2EE test suite:", err);
   } finally {

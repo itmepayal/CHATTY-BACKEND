@@ -79,6 +79,15 @@ export const getBlockedUsers = asyncHandler(async (req, res) => {
   ).send(res);
 });
 
+export const getFavorites = asyncHandler(async (req, res) => {
+  const favorites = await userRelationService.getFavorites(req.user._id);
+  return new ApiResponse(
+    StatusCodes.OK,
+    { favorites, count: favorites.length },
+    "Favorites retrieved.",
+  ).send(res);
+});
+
 export const blockUser = asyncHandler(async (req, res) => {
   const data = await userRelationService.applyRelation(
     req.user._id,
@@ -457,6 +466,7 @@ const usersController = {
   resolveQRPayload,
   extractUserIdentifierFromPayload,
   getBlockedUsers,
+  getFavorites,
   blockUser,
   unblockUser,
   addFavorite,

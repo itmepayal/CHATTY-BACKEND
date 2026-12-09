@@ -36,13 +36,33 @@ const notificationDeliveryLogSchema = new mongoose.Schema(
     },
     priority: {
       type: String,
-      enum: ["low", "normal", "high", "critical"],
+      enum: ["low", "normal", "high", "critical", "urgent"],
       default: "normal",
     },
     channel: {
       type: String,
-      enum: ["in_app_socket", "web_push"],
+      enum: ["in_app_socket", "web_push", "fcm", "expo"],
       default: "in_app_socket",
+    },
+    endpointId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "PushEndpoint",
+      default: null,
+    },
+    platform: {
+      type: String,
+      enum: ["android", "ios", "web", "mobile_browser", null],
+      default: null,
+    },
+    providerMessageId: {
+      type: String,
+      trim: true,
+      maxlength: 256,
+      default: null,
+    },
+    openedAt: {
+      type: Date,
+      default: null,
     },
     status: {
       type: String,

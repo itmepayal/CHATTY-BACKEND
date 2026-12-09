@@ -159,6 +159,9 @@ export const pushSubscriptionSchema = z.object({
     auth: z.string().min(1, "auth key is required"),
   }),
   userAgent: z.string().optional(),
+  deviceId: z.string().trim().max(128).optional(),
+  platform: z.enum(["android", "ios", "web", "mobile_browser"]).optional(),
+  deviceName: z.string().trim().max(120).optional(),
 });
 
 export const validatePushSubscriptionBody = (body) => {
@@ -170,6 +173,46 @@ export const validatePushSubscriptionBody = (body) => {
     return {
       valid: false,
       error: result.error.issues?.[0]?.message || "Invalid push subscription",
+    };
+  }
+  return { valid: true, data: result.data };
+};
+
+export const pushEndpointSchema = z.object({
+  provider: z.enum(["fcm", "expo", "web_push"]).optional(),
+  platform: z.enum(["android", "ios", "web", "mobile_browser"]).optional(),
+  deviceId: z.string().trim().max(128).optional(),
+  deviceName: z.string().trim().max(120).optional(),
+  userAgent: z.string().trim().max(512).optional(),
+  appVersion: z.string().trim().max(40).optional(),
+  token: z.string().trim().min(1).optional(),
+  subscription: z
+    .object({
+      endpoint: z.string().url(),
+      keys: z.object({
+        p256dh: z.string().min(1),
+        auth: z.string().min(1),
+      }),
+    })
+    .optional(),
+  endpoint: z.string().url().optional(),
+  keys: z
+    .object({
+      p256dh: z.string().min(1),
+      auth: z.string().min(1),
+    })
+    .optional(),
+});
+
+export const validatePushEndpointBody = (body) => {
+  if (!body || typeof body !== "object") {
+    return { valid: false, error: "Invalid request body." };
+  }
+  const result = pushEndpointSchema.safeParse(body);
+  if (!result.success) {
+    return {
+      valid: false,
+      error: result.error.issues?.[0]?.message || "Invalid push endpoint payload",
     };
   }
   return { valid: true, data: result.data };

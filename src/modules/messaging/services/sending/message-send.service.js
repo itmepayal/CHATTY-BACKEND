@@ -18,6 +18,7 @@ import { deleteAttachmentMedia } from "../../utils/message-cleanup.js";
 import {
   parseBool,
   parseEncryptionVersion,
+  assertValidAlgorithm,
   assertValidCipher,
   MAX_CIPHERTEXT_LENGTH,
   sanitizeAndValidateEnvelopes,
@@ -39,6 +40,7 @@ export const sendMessage = async (
     replyTo: replyToId,
     encrypted,
     e2ee,
+    encryptedMedia,
     encryptionVersion,
     keyEnvelopes,
     senderDeviceId,
@@ -84,12 +86,21 @@ export const sendMessage = async (
   }
 
   const isEncryptedReq = parseBool(encrypted ?? e2ee);
+  const isEncryptedMedia = parseBool(encryptedMedia);
 
-  if (isEncryptedReq && file) {
+  if (isEncryptedReq && file && !isEncryptedMedia) {
     if (file.path) fs.unlink(file.path, () => {});
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       "End-to-end encrypted media is not supported. Please send media in standard mode or send text only.",
+    );
+  }
+
+  if (isEncryptedMedia && (!isEncryptedReq || !file || !trimmedText)) {
+    if (file?.path) fs.unlink(file.path, () => {});
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Encrypted media requires an encrypted metadata envelope and binary payload.",
     );
   }
 
@@ -167,6 +178,7 @@ export const sendMessage = async (
     isVoice: parseBool(isVoice),
     isVideo: parseBool(isVideo),
     duration,
+    encryptedMedia: isEncryptedMedia,
   });
   const {
     image: uploadedImage,
@@ -178,10 +190,11 @@ export const sendMessage = async (
   const sanitizedEnvelopes = sanitizeAndValidateEnvelopes(keyEnvelopes, {
     senderId,
     receiverId,
-    requireReceiverEnvelope: wantsE2EE && Boolean(keyEnvelopes),
+    requireReceiverEnvelope: wantsE2EE && (Boolean(keyEnvelopes) || isEncryptedMedia),
   });
 
   const parsedEncryptionVersion = parseEncryptionVersion(encryptionVersion, wantsE2EE);
+  const validatedAlgorithm = assertValidAlgorithm(algorithm, wantsE2EE);
 
   const isViewOnceReq = parseBool(isViewOnce);
   let explicitExpiry = null;
@@ -216,13 +229,14 @@ export const sendMessage = async (
         ...(wantsE2EE
           ? {
               e2ee: true,
+              ...(isEncryptedMedia ? { encryptedMedia: true } : {}),
               encryptionVersion: parsedEncryptionVersion,
               iv: cleanIv,
               ...(senderDeviceId ? { senderDeviceId: String(senderDeviceId).trim().slice(0, 128) } : {}),
               ...(keyVersion != null && Number.isInteger(Number(keyVersion)) && Number(keyVersion) >= 1
                 ? { keyVersion: Number(keyVersion) }
                 : {}),
-              ...(algorithm ? { algorithm: String(algorithm).trim().slice(0, 64) } : {}),
+              ...(validatedAlgorithm ? { algorithm: validatedAlgorithm } : {}),
               ...(sanitizedEnvelopes.length > 0
                 ? { keyEnvelopes: sanitizedEnvelopes }
                 : {}),

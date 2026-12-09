@@ -154,8 +154,19 @@ const GroupMessageSchema = new mongoose.Schema(
     expiresAt: { type: Date, default: null },
 
     e2ee: { type: Boolean, default: false },
+    encryptedMedia: { type: Boolean, default: false },
+    encryptionVersion: { type: Number, min: 0 },
+    protocolVersion: {
+      type: String,
+      enum: ["legacy-v1", "legacy-v2", "mls-v3"],
+      default: null,
+    },
+    algorithm: { type: String, trim: true, maxlength: 64 },
+    senderDeviceId: { type: String, trim: true, maxlength: 128 },
     iv: { type: String },
     keyVersion: { type: Number },
+    mlsGroupId: { type: String, trim: true, maxlength: 256, default: null },
+    mlsEpoch: { type: Number, min: 0, default: null },
 
     isEdited: { type: Boolean, default: false },
     editedAt: { type: Date },

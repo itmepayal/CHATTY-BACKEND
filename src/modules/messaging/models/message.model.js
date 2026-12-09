@@ -181,10 +181,18 @@ const MessageSchema = mongoose.Schema(
     seenAt: { type: Date },
 
     e2ee: { type: Boolean, default: false },
+    encryptedMedia: { type: Boolean, default: false },
     encryptionVersion: { type: Number, min: 0 },
+    protocolVersion: {
+      type: String,
+      enum: ["legacy-v1", "legacy-v2", "mls-v3"],
+      default: null,
+    },
     iv: { type: String },
     senderDeviceId: { type: String, trim: true, maxlength: 128 },
     keyVersion: { type: Number, min: 1 },
+    mlsGroupId: { type: String, trim: true, maxlength: 256, default: null },
+    mlsEpoch: { type: Number, min: 0, default: null },
     algorithm: { type: String, trim: true, maxlength: 64 },
     keyEnvelopes: [
       {

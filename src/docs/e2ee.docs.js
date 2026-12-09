@@ -78,7 +78,7 @@
  * /e2ee/keys:
  *   post:
  *     tags: [E2EE]
- *     summary: Register initial public key and encrypted private key backup
+ *     summary: Register initial public key and encrypted private key backup (and optional device)
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -92,6 +92,26 @@
  *         description: Keys and backup registered successfully
  *       409:
  *         description: Public key already exists for this account
+ *
+ * /e2ee/verify-public-key:
+ *   post:
+ *     tags: [E2EE]
+ *     summary: Verify client public key and optional device key against registered server identity
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [publicKey]
+ *             properties:
+ *               publicKey: { $ref: '#/components/schemas/ECPublicJwk' }
+ *               deviceId: { type: string, minLength: 1, maxLength: 128 }
+ *     responses:
+ *       200:
+ *         description: Verification status returned ({ verified, matchesAccountKey, matchesDeviceKey })
  *
  * /e2ee/backup:
  *   get:
@@ -270,6 +290,30 @@
  *       401: { $ref: '#/components/responses/Unauthorized' }
  *
  * /e2ee/devices/{deviceId}:
+ *   patch:
+ *     tags: [E2EE]
+ *     operationId: renameE2eeDevice
+ *     summary: Rename an active registered E2EE device
+ *     parameters:
+ *       - in: path
+ *         name: deviceId
+ *         required: true
+ *         schema: { type: string, maxLength: 128 }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [deviceName]
+ *             properties:
+ *               deviceName: { type: string, minLength: 1, maxLength: 100 }
+ *     responses:
+ *       200: { description: Device renamed successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *       403: { description: Revoked device cannot be renamed }
+ *       404: { $ref: '#/components/responses/NotFound' }
  *   delete:
  *     tags: [E2EE]
  *     operationId: revokeE2eeDevice
@@ -446,5 +490,98 @@
  *       200: { description: Device linking session cancelled successfully }
  *       401: { $ref: '#/components/responses/Unauthorized' }
  *       404: { $ref: '#/components/responses/NotFound' }
+ *
+ * /e2ee/mls/status:
+ *   get:
+ *     tags: [E2EE]
+ *     operationId: getE2eeMlsStatus
+ *     summary: Get RFC 9420 MLS protocol readiness and active device capabilities
+ *     responses:
+ *       200: { description: MLS protocol capabilities retrieved successfully }
+ *       401: { $ref: '#/components/responses/Unauthorized' }
+ *
+ * /e2ee/mls/key-packages:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: uploadMlsKeyPackages
+ *     summary: Publish a batch of public RFC 9420 KeyPackages for an owned active device
+ *     responses:
+ *       201: { description: MLS KeyPackages uploaded successfully }
+ *       400: { $ref: '#/components/responses/BadRequest' }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *
+ * /e2ee/mls/key-packages/count:
+ *   get:
+ *     tags: [E2EE]
+ *     operationId: getMlsKeyPackageCount
+ *     summary: Retrieve remaining available KeyPackages for an owned device
+ *     parameters:
+ *       - in: query
+ *         name: deviceId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: MLS KeyPackage count retrieved successfully }
+ *
+ * /e2ee/mls/key-packages/claim:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: claimMlsKeyPackages
+ *     summary: Atomically consume one KeyPackage per active device of authorized target users
+ *     responses:
+ *       200: { description: MLS KeyPackages claimed successfully }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *
+ * /e2ee/mls/conversations/init:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: initMlsConversation
+ *     summary: Initialize public MLS relay metadata for an authorized DM or Group conversation
+ *     responses:
+ *       201: { description: MLS conversation relay initialized successfully }
+ *       409: { $ref: '#/components/responses/Conflict' }
+ *
+ * /e2ee/mls/conversations/{conversationType}/{conversationId}:
+ *   get:
+ *     tags: [E2EE]
+ *     operationId: getMlsConversationState
+ *     summary: Get public MLS epoch state and active participant device credentials
+ *     responses:
+ *       200: { description: MLS conversation state retrieved successfully }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *
+ * /e2ee/mls/conversations/{mlsGroupId}/sync:
+ *   get:
+ *     tags: [E2EE]
+ *     operationId: syncMlsConversationEvents
+ *     summary: Sync ordered MLS Proposals and Commits after a given epoch/sequence
+ *     responses:
+ *       200: { description: MLS conversation events synced successfully }
+ *       403: { $ref: '#/components/responses/Forbidden' }
+ *
+ * /e2ee/mls/messages/relay:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: relayMlsMessage
+ *     summary: Relay an opaque MLS Proposal, Commit (+ Welcomes), or Application message
+ *     responses:
+ *       201: { description: MLS payload relayed successfully }
+ *       409: { description: Epoch mismatch or concurrent commit conflict }
+ *
+ * /e2ee/mls/welcomes:
+ *   get:
+ *     tags: [E2EE]
+ *     operationId: listPendingMlsWelcomes
+ *     summary: List pending unacknowledged MLS Welcomes for the owned device
+ *     responses:
+ *       200: { description: Pending MLS Welcomes retrieved successfully }
+ *
+ * /e2ee/mls/welcomes/{welcomeId}/ack:
+ *   post:
+ *     tags: [E2EE]
+ *     operationId: ackMlsWelcome
+ *     summary: Acknowledge receipt/processing of a pending MLS Welcome for the owned device
+ *     responses:
+ *       200: { description: MLS Welcome acknowledged successfully }
  */
 export {};
