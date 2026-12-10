@@ -76,6 +76,21 @@ export const formatGroupMessage = (msg) => {
           shareId: msg.location.shareId ? String(msg.location.shareId) : null,
         }
       : null,
+    sticker: msg.sticker?.url
+      ? {
+          stickerId: msg.sticker.stickerId ? String(msg.sticker.stickerId) : "",
+          packId: msg.sticker.packId ? String(msg.sticker.packId) : "",
+          packName: msg.sticker.packName || "",
+          url: msg.sticker.url,
+          thumbnailUrl: msg.sticker.thumbnailUrl || msg.sticker.url,
+          name: msg.sticker.name || "",
+          altText: msg.sticker.altText || "",
+          isAnimated: Boolean(msg.sticker.isAnimated),
+          format: msg.sticker.format || "webp",
+        }
+      : null,
+    messageType:
+      msg.messageType || (msg.sticker?.url ? "sticker" : msg.gift?.name ? "gift" : "text"),
     clientId: msg.clientId,
     readBy: (msg.readBy || []).map(String),
     silentReadBy: (msg.silentReadBy || []).map(String),

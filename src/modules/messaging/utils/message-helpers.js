@@ -81,19 +81,28 @@ const formatReply = (r) => {
             : [],
         }
       : {}),
-    type: r.gift?.name
-      ? "gift"
-      : r.image?.url
-        ? "image"
-        : r.video?.url
-          ? "video"
-          : r.audio?.url
-            ? "audio"
-            : r.file?.url
-              ? "file"
-              : hasLatLng(r.location)
-                ? "location"
-                : "text",
+    type: r.sticker?.url
+      ? "sticker"
+      : r.gift?.name
+        ? "gift"
+        : r.image?.url
+          ? "image"
+          : r.video?.url
+            ? "video"
+            : r.audio?.url
+              ? "audio"
+              : r.file?.url
+                ? "file"
+                : hasLatLng(r.location)
+                  ? "location"
+                  : "text",
+    sticker: r.sticker?.url
+      ? {
+          url: r.sticker.url,
+          thumbnailUrl: r.sticker.thumbnailUrl || r.sticker.url,
+          name: r.sticker.name || "",
+        }
+      : null,
     gift: r.gift?.name
       ? {
           name: r.gift.name,

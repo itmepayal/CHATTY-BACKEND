@@ -68,6 +68,8 @@ export const isTextOnlyMessage = (message) => {
     message.file?.url ||
     message.audio?.url ||
     message.video?.url ||
+    message.sticker?.url ||
+    message.gift?.name ||
     message.location?.lat != null ||
     message.location?.lng != null ||
     message.location?.shareId != null
@@ -102,7 +104,7 @@ export const getGroupMessagesList = async ({ group, member, me, query }) => {
     .sort({ createdAt: -1 })
     .limit(limit)
     .populate("senderId", "fullName avatar profilePhotoVisibility profilePhotoExceptions")
-    .populate("replyTo", "senderId text image file audio video location gift messageType isDeleted e2ee iv")
+    .populate("replyTo", "senderId text image file audio video location gift sticker messageType isDeleted e2ee iv")
     .populate("mentions.userId", "fullName avatar username");
 
   const senderIds = [
