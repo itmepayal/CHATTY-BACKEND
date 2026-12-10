@@ -136,14 +136,14 @@ test("500+ Virtual Gifts Marketplace & Gifting System Test Suite", async (t) => 
   });
 
   await t.test("5. Wallet System: Initial Balance & Daily Bonus Claim", async () => {
-    // 5.1 Check initial wallet balance (default 500)
+    // 5.1 The default 500 Coins plus the new first-login reward.
     const walletRes = await request(app)
       .get("/api/v1/gifts/wallet/me")
       .set("Cookie", alice.cookies)
       .expect(200);
 
     assert.ok(walletRes.body?.success);
-    assert.equal(walletRes.body.data.balance, 500);
+    assert.equal(walletRes.body.data.balance, 550);
     assert.equal(walletRes.body.data.canClaimDailyBonus, true);
 
     // 5.2 Claim daily bonus (+100)
@@ -153,7 +153,7 @@ test("500+ Virtual Gifts Marketplace & Gifting System Test Suite", async (t) => 
       .expect(200);
 
     assert.ok(claimRes.body?.success);
-    assert.equal(claimRes.body.data.balance, 600); // 500 + 100
+    assert.equal(claimRes.body.data.balance, 650); // 500 starter + 50 login + 100 legacy daily bonus
 
     // 5.3 Attempt second claim within 24h should fail with 429
     const secondClaimRes = await request(app)
@@ -184,8 +184,8 @@ test("500+ Virtual Gifts Marketplace & Gifting System Test Suite", async (t) => 
     assert.ok(sendRes.body.data.message.gift);
     assert.equal(sendRes.body.data.message.gift.slug, "red-rose");
 
-    // Check Alice's new wallet balance (600 - red-rose price)
-    const expectedBalance = 600 - redRoseGift.coinPrice;
+    // Check Alice's new wallet balance after starter, login, and daily bonus credits.
+    const expectedBalance = 650 - redRoseGift.coinPrice;
     assert.equal(sendRes.body.data.senderBalance, expectedBalance);
 
     // Test Idempotency: replaying same idempotencyKey returns cached response without double charge

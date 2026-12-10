@@ -62,6 +62,14 @@ const UserSchema = new mongoose.Schema(
       match: [/^[a-z0-9_.]{3,20}$/, "Invalid username"],
     },
 
+    referralCode: {
+      type: String,
+      unique: true,
+      sparse: true,
+      lowercase: true,
+      trim: true,
+    },
+
     phone: {
       type: String,
       trim: true,

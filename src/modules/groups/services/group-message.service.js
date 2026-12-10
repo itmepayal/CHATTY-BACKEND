@@ -334,6 +334,9 @@ export const sendGroupMessageService = async ({ group, me, body, file }) => {
 
     // Trigger achievement activity & sticker usage in background
     trackActivity(me, "messages_sent", 1);
+    void import("../../gifts/services/coin-economy.service.js")
+      .then((economy) => economy.recordVerifiedMessageActivity(me))
+      .catch((error) => console.warn("[CoinEconomy] Referral activity could not be checked:", error?.message || error));
     trackActivity(me, "group_messages_sent", 1);
     recordDailyEngagement(me);
     trackActivity(me, "groups_participated", 1, {

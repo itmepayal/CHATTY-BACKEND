@@ -10,7 +10,7 @@ const TransactionSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ["gift_sent", "gift_received", "bonus", "admin_credit", "refund"],
+      enum: ["gift_sent", "gift_received", "bonus", "admin_credit", "admin_debit", "refund", "daily_login", "daily_checkin", "referral_reward", "campaign_reward", "achievement_reward", "sticker_purchase"],
       required: true,
       index: true,
     },

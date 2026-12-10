@@ -57,6 +57,7 @@ export const registerUser = asyncHandler(async (req, res) => {
       password: req.body.password,
       file: req.file,
       username: req.body.username,
+      referralCode: req.body.referralCode || req.body.ref || null,
       ...sessionContext(req),
     });
 

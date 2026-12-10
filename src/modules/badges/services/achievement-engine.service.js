@@ -23,7 +23,6 @@ import {
 } from "../../../infrastructure/socket/socket.js";
 import { dispatchNotification } from "../../notifications/services/notification.service.js";
 import { NOTIFICATION_TYPES } from "../../notifications/models/notification.model.js";
-import Wallet from "../../gifts/models/wallet.model.js";
 import { isBlocked } from "../../privacy/services/block.service.js";
 
 const AUTOMATION_CACHE_TTL_MS = 2000;
@@ -248,6 +247,10 @@ export const awardBadge = async (
       if (existing.isRevoked) {
         return null;
       }
+      if (Number(badge.rewards?.coins) > 0) {
+        const economy = await import("../../gifts/services/coin-economy.service.js");
+        await economy.issueReward({ userId, category: "achievement", type: "achievement_reward", amount: badge.rewards.coins, key: `achievement:${String(userId)}:${badge.slug}`, reason: `Achievement unlocked: ${badge.name}`, metadata: { badgeSlug: badge.slug } });
+      }
       return existing;
     }
 
@@ -286,19 +289,6 @@ export const awardBadge = async (
         opts,
       );
 
-      if (badge.rewards?.coins > 0) {
-        await Wallet.findOneAndUpdate(
-          { userId },
-          {
-            $inc: {
-              balance: badge.rewards.coins,
-              totalReceived: badge.rewards.coins,
-            },
-          },
-          { upsert: true, ...opts },
-        );
-      }
-
       const userDoc = await User.findById(userId)
         .select("featuredBadge")
         .session(txSession || null)
@@ -313,6 +303,11 @@ export const awardBadge = async (
 
       return created;
     });
+
+    if (Number(badge.rewards?.coins) > 0) {
+      const economy = await import("../../gifts/services/coin-economy.service.js");
+      await economy.issueReward({ userId, category: "achievement", type: "achievement_reward", amount: badge.rewards.coins, key: `achievement:${String(userId)}:${badge.slug}`, reason: `Achievement unlocked: ${badge.name}`, metadata: { badgeSlug: badge.slug } });
+    }
 
     const publicBadge = sanitizePublicBadgePayload(badge);
 

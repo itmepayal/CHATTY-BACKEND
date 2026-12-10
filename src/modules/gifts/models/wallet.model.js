@@ -29,6 +29,9 @@ const WalletSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    lastDailyLoginRewardAt: { type: Date, default: null },
+    lastDailyCheckInAt: { type: Date, default: null },
+    dailyCheckInStreak: { type: Number, default: 0, min: 0 },
   },
   {
     timestamps: true,

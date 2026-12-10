@@ -37,6 +37,7 @@ import {
   evaluateProfileCompletion,
   trackActivity,
 } from "../../badges/services/achievement-engine.service.js";
+import * as coinEconomyService from "../../gifts/services/coin-economy.service.js";
 
 export const setup2FA = async (userId) => {
   const user = await userRepository.findById(userId).select(
@@ -286,6 +287,12 @@ export const verifyLogin2FA = async ({
     }).catch(() => {});
   }
 
+  if (!isAdminAccount(user)) {
+    await coinEconomyService.awardDailyLogin(user._id).catch((error) => {
+      console.warn("[CoinEconomy] Daily login reward could not be issued:", error?.message || error);
+    });
+  }
+
   return {
     user,
     accessToken,
@@ -509,4 +516,3 @@ const twoFactorService = {
 };
 
 export default twoFactorService;
-

@@ -9,7 +9,8 @@ import UserStickerLibrary from "../models/user-sticker-library.model.js";
 import UserFavoriteSticker from "../models/user-favorite-sticker.model.js";
 import StickerUsage from "../models/sticker-usage.model.js";
 import StickerPurchase from "../models/sticker-purchase.model.js";
-import Wallet from "../../gifts/models/wallet.model.js";
+import Transaction from "../../gifts/models/transaction.model.js";
+import * as walletService from "../../gifts/services/wallet.service.js";
 import {
   DEFAULT_STICKER_CATEGORIES,
   DEFAULT_STICKER_PACKS,
@@ -395,7 +396,8 @@ export const purchasePack = async (userId, packId) => {
     return installPack(userId, packId);
   }
 
-  // Check if already purchased
+  const transactionId = `sticker_purchase:${String(userId)}:${String(packId)}`;
+  // Check if already purchased; the deterministic reference makes retries safe.
   const alreadyPurchased = await StickerPurchase.findOne({
     userId,
     packId,
@@ -405,35 +407,52 @@ export const purchasePack = async (userId, packId) => {
     await installPack(userId, packId);
     return { purchased: true, alreadyOwned: true };
   }
-
-  // Deduct coins from user's wallet
-  const wallet = await Wallet.findOne({ userId });
-  if (!wallet || wallet.balance < pack.coinPrice) {
-    throw new Error(
-      `Insufficient coins. Required: ${pack.coinPrice}, Available: ${wallet?.balance || 0}.`,
-    );
+  let reservation;
+  try {
+    reservation = await StickerPurchase.create({ userId, packId, coinPrice: pack.coinPrice, transactionId, status: "pending" });
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    const pending = await StickerPurchase.findOne({ userId, packId, status: "pending" });
+    if (pending) {
+      const recoveredTx = await Transaction.findOne({ userId, idempotencyKey: transactionId });
+      if (!recoveredTx) throw new Error("This sticker purchase is already being processed. Please retry shortly.");
+      await StickerPurchase.updateOne({ _id: pending._id }, { $set: { status: "completed" } });
+      await installPack(userId, packId);
+      return { purchased: true, alreadyOwned: true, newBalance: recoveredTx.balanceAfter };
+    }
+    const completed = await StickerPurchase.findOne({ userId, packId, status: "completed" });
+    if (completed) { await installPack(userId, packId); return { purchased: true, alreadyOwned: true }; }
+    throw error;
   }
 
-  wallet.balance -= pack.coinPrice;
-  wallet.totalSpent += pack.coinPrice;
-  await wallet.save();
-
-  const transactionId = `stk_pur_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-
-  await StickerPurchase.create({
-    userId,
-    packId,
-    coinPrice: pack.coinPrice,
-    transactionId,
-    status: "completed",
-  });
-
-  await installPack(userId, packId);
-
-  return {
-    purchased: true,
-    newBalance: wallet.balance,
-  };
+  let deductedWallet = null;
+  try {
+    const achievementEngine = await import("../../badges/services/achievement-engine.service.js");
+    const purchaseLedger = await achievementEngine.runWithOptionalTransaction(async (session) => {
+      deductedWallet = null;
+      deductedWallet = await walletService.deductCoins({ userId, amount: pack.coinPrice, session });
+      const created = await Transaction.create([{ userId, type: "sticker_purchase", amount: pack.coinPrice, balanceAfter: deductedWallet.balance, idempotencyKey: transactionId, status: "completed", metadata: { reason: "Premium sticker pack purchase", packId: String(packId), packName: pack.name } }], session ? [{ session }] : []);
+      return { transaction: Array.isArray(created) ? created[0] : created, wallet: deductedWallet };
+    });
+    deductedWallet = purchaseLedger.wallet;
+    const tx = purchaseLedger.transaction;
+    await StickerPurchase.updateOne({ _id: reservation._id, status: "pending" }, { $set: { status: "completed" } });
+    walletService.emitWalletSync(userId, deductedWallet, tx);
+    await installPack(userId, packId);
+    return { purchased: true, newBalance: deductedWallet.balance };
+  } catch (error) {
+    const tx = await Transaction.findOne({ userId, idempotencyKey: transactionId });
+    if (tx) {
+      await StickerPurchase.updateOne({ _id: reservation._id }, { $set: { status: "completed" } }).catch(() => {});
+      await installPack(userId, packId).catch(() => {});
+      return { purchased: true, alreadyOwned: false, newBalance: tx.balanceAfter };
+    }
+    if (deductedWallet) {
+      await walletService.rollbackDeduction({ userId, amount: pack.coinPrice }).catch(() => {});
+      await StickerPurchase.updateOne({ _id: reservation._id }, { $set: { status: "refunded" } }).catch(() => {});
+    } else await StickerPurchase.updateOne({ _id: reservation._id }, { $set: { status: "failed" } }).catch(() => {});
+    throw error;
+  }
 };
 
 /**

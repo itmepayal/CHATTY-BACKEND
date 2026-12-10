@@ -33,6 +33,7 @@ import {
   emitToUserSession,
 } from "../../../infrastructure/socket/socket.js";
 import { revokePushEndpointsByDevice } from "../../notifications/services/push-outbox.service.js";
+import * as coinEconomyService from "../../gifts/services/coin-economy.service.js";
 
 export const register = async ({
   fullName,
@@ -44,6 +45,7 @@ export const register = async ({
   ip,
   clientDevice = null,
   deviceId = null,
+  referralCode = null,
 }) => {
   const platformSettings = await getPlatformSettings({
     fresh: true,
@@ -103,6 +105,12 @@ export const register = async ({
         url: avatar.secure_url,
       },
     });
+
+    if (referralCode) {
+      await coinEconomyService.attachReferral({ inviterCode: referralCode, inviteeId: user._id }).catch((error) => {
+        console.warn("[CoinEconomy] Referral attribution could not be saved:", error?.message || error);
+      });
+    }
 
     sessionResult = await createLoginSession(user, {
       userAgent,
@@ -252,6 +260,9 @@ export const login = async ({
   });
 
   await user.updateOne({ $set: { lastLoginAt: new Date() } }).catch(() => {});
+  await coinEconomyService.awardDailyLogin(user._id).catch((error) => {
+    console.warn("[CoinEconomy] Daily login reward could not be issued:", error?.message || error);
+  });
 
   return {
     twoFactorRequired: false,

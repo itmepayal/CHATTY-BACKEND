@@ -3,6 +3,7 @@ import * as walletService from "../services/wallet.service.js";
 import * as giftTransactionService from "../services/gift-transaction.service.js";
 import ApiResponse from "../../../shared/responses/api-response.js";
 import { StatusCodes } from "http-status-codes";
+import User from "../../users/models/users.model.js";
 
 /**
  * GET /api/v1/gifts
@@ -339,24 +340,25 @@ export const adminCreditCoins = async (req, res, next) => {
   try {
     const { userId, amount, reason } = req.body;
     const numericAmount = Number(amount);
-    if (!Number.isFinite(numericAmount) || numericAmount <= 0 || !Number.isInteger(numericAmount)) {
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0 || !Number.isInteger(numericAmount) || numericAmount > 1000000) {
       return res.status(StatusCodes.BAD_REQUEST).json({
         success: false,
-        message: "Amount must be a positive whole number.",
+        message: "Amount must be a positive whole number up to 1,000,000.",
       });
     }
-    const wallet = await walletService.creditCoins({
-      userId,
-      amount: numericAmount,
-      type: "admin_credit",
-      metadata: { reason: reason || "Admin credit adjustment" },
-    });
+    if (!String(reason || "").trim()) {
+      return res.status(StatusCodes.BAD_REQUEST).json({ success: false, message: "An audit reason is required." });
+    }
+    const target = await User.findById(userId).select("_id").lean();
+    if (!target) return res.status(StatusCodes.NOT_FOUND).json({ success: false, message: "User not found." });
+    const economyService = await import("../services/coin-economy.service.js");
+    const result = await economyService.adjustCoins({ userId, amount: numericAmount, direction: "credit", reason, actorId: req.user._id });
     return res
       .status(StatusCodes.OK)
       .json(
         new ApiResponse(
           StatusCodes.OK,
-          wallet,
+          result,
           `Successfully credited ${numericAmount} coins.`,
         ),
       );

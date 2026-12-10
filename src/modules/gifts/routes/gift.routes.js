@@ -10,6 +10,8 @@ import {
   isAdminAccount,
 } from "../../admin/rbac/permission.service.js";
 import { PERMISSIONS } from "../../admin/rbac/permissions.registry.js";
+import * as coinEconomyController from "../controllers/coin-economy.controller.js";
+import { strictLimiter } from "../../../middlewares/rateLimit/index.js";
 
 const router = Router();
 
@@ -38,11 +40,14 @@ router.get("/collection/:userId", giftController.getUserCollection);
 
 // User Wallet routes (Requires Auth)
 router.get("/wallet/me", authMiddleware, giftController.getMyWallet);
+router.get("/wallet/rewards", authMiddleware, coinEconomyController.getRewards);
 router.post(
   "/wallet/claim-daily-bonus",
   authMiddleware,
   giftController.claimBonus,
 );
+router.post("/wallet/check-in", authMiddleware, strictLimiter, coinEconomyController.claimCheckIn);
+router.post("/wallet/campaigns/:campaignId/claim", authMiddleware, strictLimiter, coinEconomyController.claimCampaign);
 router.get(
   "/wallet/transactions",
   authMiddleware,
@@ -90,6 +95,7 @@ router.delete(
 router.post(
   "/admin/credit-wallet",
   authMiddleware,
+  strictLimiter,
   requireAdmin,
   auditOnSuccess("wallet.credit", "gift"),
   giftController.adminCreditCoins,
@@ -97,6 +103,7 @@ router.post(
 router.post(
   "/admin/wallet/credit",
   authMiddleware,
+  strictLimiter,
   requireAdmin,
   auditOnSuccess("wallet.credit", "gift"),
   giftController.adminCreditCoins,

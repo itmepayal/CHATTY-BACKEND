@@ -51,6 +51,7 @@ import * as auditController from "../audit/admin-audit.controller.js";
 import * as securityController from "../security/admin-security.controller.js";
 import * as systemController from "../system/admin-system.controller.js";
 import * as settingsController from "../settings/admin-settings.controller.js";
+import * as coinEconomyController from "../../gifts/controllers/coin-economy.controller.js";
 
 const router = Router();
 
@@ -100,6 +101,17 @@ router.post(
 router.use(authMiddleware, requireAdminAuth, requireAdminStatus, adminRateLimiter);
 
 router.get("/auth/me", adminAuthController.getAdminMe);
+
+// Coin economy controls reuse the existing gifts.manage permission.
+router.get("/coin-economy/config", requireAdminPermission(PERMISSIONS.GIFTS_MANAGE), coinEconomyController.getAdminConfig);
+router.patch("/coin-economy/config", adminSensitiveActionRateLimiter, requireAdminPermission(PERMISSIONS.GIFTS_MANAGE), validate(coinEconomyController.configSchema, "body"), coinEconomyController.patchAdminConfig);
+router.get("/coin-economy/campaigns", requireAdminPermission(PERMISSIONS.GIFTS_MANAGE), coinEconomyController.getAdminCampaigns);
+router.post("/coin-economy/campaigns", adminSensitiveActionRateLimiter, requireAdminPermission(PERMISSIONS.GIFTS_MANAGE), validate(coinEconomyController.campaignSchema, "body"), coinEconomyController.createAdminCampaign);
+router.patch("/coin-economy/campaigns/:campaignId", adminSensitiveActionRateLimiter, requireAdminPermission(PERMISSIONS.GIFTS_MANAGE), validate(coinEconomyController.campaignStatusSchema, "body"), coinEconomyController.setCampaignStatus);
+router.post("/coin-economy/adjust", adminSensitiveActionRateLimiter, requireAdminPermission(PERMISSIONS.GIFTS_MANAGE), validate(coinEconomyController.adjustmentSchema, "body"), coinEconomyController.adjustUserCoins);
+router.post("/coin-economy/grants", adminSensitiveActionRateLimiter, requireAdminPermission(PERMISSIONS.GIFTS_MANAGE), validate(coinEconomyController.groupGrantSchema, "body"), coinEconomyController.grantGroupCoins);
+router.get("/coin-economy/monitor", requireAdminPermission(PERMISSIONS.GIFTS_MANAGE), coinEconomyController.getRewardMonitor);
+router.get("/coin-economy/users/:userId/wallet", requireAdminPermission(PERMISSIONS.GIFTS_MANAGE), coinEconomyController.getAdminUserWallet);
 router.post(
   "/auth/reverify-mfa",
   adminLoginRateLimiter,

@@ -27,7 +27,7 @@ const StickerPurchaseSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["completed", "refunded"],
+    enum: ["pending", "completed", "refunded", "failed"],
       default: "completed",
       index: true,
     },

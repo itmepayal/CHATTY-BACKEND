@@ -3,11 +3,13 @@ import Transaction from "../models/transaction.model.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { StatusCodes } from "http-status-codes";
 import { io } from "../../../infrastructure/socket/socket.js";
+import CoinEconomyConfig from "../models/coin-economy-config.model.js";
+import CoinRewardClaim from "../models/coin-reward-claim.model.js";
 
-const DAILY_BONUS_AMOUNT = 100;
-const DAILY_BONUS_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours
-const CREDIT_TYPES = ["gift_received", "bonus", "admin_credit", "refund"];
-const DEBIT_TYPES = ["gift_sent"];
+const CREDIT_TYPES = ["gift_received", "bonus", "admin_credit", "refund", "daily_login", "daily_checkin", "referral_reward", "campaign_reward", "achievement_reward"];
+const DEBIT_TYPES = ["gift_sent", "sticker_purchase", "admin_debit"];
+const DEFAULT_ECONOMY = { starterReward: 500 };
+const economyConfig = async () => (await CoinEconomyConfig.findOne({ key: "global" }).lean()) || DEFAULT_ECONOMY;
 
 export const formatTransaction = (t) => {
   if (!t) return null;
@@ -78,23 +80,27 @@ export const emitWalletSync = (userId, walletSummary, transactionDoc = null) => 
 };
 
 /**
- * Retrieves the user's wallet or initializes it with starter balance (500 coins).
+ * Retrieves the user's wallet or initializes it with configured starter coins.
  */
 export const getOrCreateWallet = async (userId) => {
   let wallet = await Wallet.findOne({ userId });
   if (!wallet) {
     try {
-      wallet = await Wallet.create({
-        userId,
-        balance: 500, // Starter bonus
-      });
-      // Record initial bonus transaction
-      await Transaction.create({
-        userId,
-        type: "bonus",
-        amount: 500,
-        balanceAfter: 500,
-        metadata: { reason: "Welcome starter gift coins" },
+      const config = await economyConfig();
+      const starterAmount = Math.max(0, Number(config.starterReward ?? DEFAULT_ECONOMY.starterReward));
+      const achievementEngine = await import("../../badges/services/achievement-engine.service.js");
+      wallet = await achievementEngine.runWithOptionalTransaction(async (session) => {
+        const createdWallets = await Wallet.create([{ userId, balance: starterAmount }], session ? [{ session }] : []);
+        const createdWallet = Array.isArray(createdWallets) ? createdWallets[0] : createdWallets;
+        if (starterAmount > 0) {
+          const claimKey = `starter:${String(userId)}`;
+          const createdClaims = await CoinRewardClaim.create([{ userId, category: "starter", claimKey, amount: starterAmount, status: "pending", reason: "Welcome starter coins" }], session ? [{ session }] : []);
+          const claim = Array.isArray(createdClaims) ? createdClaims[0] : createdClaims;
+          const createdTransactions = await Transaction.create([{ userId, type: "bonus", amount: starterAmount, balanceAfter: starterAmount, idempotencyKey: claimKey, status: "completed", metadata: { reason: "Welcome starter coins", rewardCategory: "starter" } }], session ? [{ session }] : []);
+          const tx = Array.isArray(createdTransactions) ? createdTransactions[0] : createdTransactions;
+          await CoinRewardClaim.updateOne({ _id: claim._id }, { $set: { status: "completed", transactionId: tx._id } }, session ? { session } : {});
+        }
+        return createdWallet;
       });
     } catch (e) {
       if (e?.code === 11000) {
@@ -125,15 +131,10 @@ export const getOrCreateWallet = async (userId) => {
     // Fallback cleanly to wallet.totalReceived if aggregate fails
   }
 
-  // Calculate daily bonus availability
-  const now = Date.now();
-  const lastClaim = wallet.lastDailyBonusClaim
-    ? new Date(wallet.lastDailyBonusClaim).getTime()
-    : 0;
-  const canClaimDailyBonus = now - lastClaim >= DAILY_BONUS_COOLDOWN_MS;
-  const nextClaimAvailableAt = canClaimDailyBonus
-    ? null
-    : new Date(lastClaim + DAILY_BONUS_COOLDOWN_MS).toISOString();
+  const nowDate = new Date();
+  const todayStart = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate()));
+  const lastBonus = wallet.lastDailyBonusClaim;
+  const canClaimDailyBonus = !lastBonus || new Date(lastBonus).getTime() <= nowDate.getTime() - 86400000;
 
   return {
     userId: String(wallet.userId),
@@ -148,85 +149,97 @@ export const getOrCreateWallet = async (userId) => {
     totalCredits,
     rechargeSupported: false,
     canClaimDailyBonus,
-    nextClaimAvailableAt,
+    nextClaimAvailableAt: canClaimDailyBonus ? null : new Date(new Date(lastBonus).getTime() + 86400000).toISOString(),
     lastDailyBonusClaim: wallet.lastDailyBonusClaim,
+    dailyCheckInStreak: wallet.dailyCheckInStreak || 0,
+    lastDailyCheckInAt: wallet.lastDailyCheckInAt || null,
     updatedAt: wallet.updatedAt,
   };
 };
 
 /**
- * Claims free daily bonus coins (100 coins once per 24 hours) atomically.
+ * Claims a configured daily check-in reward once per UTC day.
+ */
+export const claimDailyCheckIn = async (userId) => {
+  await getOrCreateWallet(userId);
+  const config = await economyConfig();
+  if (config.enabled === false || config.dailyCheckIn?.enabled === false) throw new ApiError(StatusCodes.FORBIDDEN, "Daily check-in rewards are disabled.");
+  const now = new Date();
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const todayKey = today.toISOString().slice(0, 10);
+  const claimKey = `daily_checkin:${String(userId)}:${todayKey}`;
+  const current = await Wallet.findOne({ userId }).lean();
+  const previous = current?.lastDailyCheckInAt;
+  const previousDay = previous ? new Date(Date.UTC(new Date(previous).getUTCFullYear(), new Date(previous).getUTCMonth(), new Date(previous).getUTCDate())) : null;
+  const streak = previousDay && previousDay.getTime() === today.getTime() - 86400000 ? (current.dailyCheckInStreak || 0) + 1 : 1;
+  const milestone = [...(config.dailyCheckIn?.streakRewards || [])].sort((a, b) => b.day - a.day).find((item) => streak >= item.day);
+  const amount = Math.max(0, Number(milestone?.amount ?? config.dailyCheckIn?.baseAmount ?? 0));
+  const alreadyClaimed = await Wallet.findOne({ userId, lastDailyCheckInAt: { $gte: today } });
+  if (alreadyClaimed) throw new ApiError(StatusCodes.TOO_MANY_REQUESTS, "Daily check-in already claimed today.");
+
+  const economyService = await import("./coin-economy.service.js");
+  let reward = null;
+  let claim = await CoinRewardClaim.findOne({ userId, claimKey });
+  if (!claim) {
+    try { claim = await CoinRewardClaim.create({ userId, category: "daily_checkin", claimKey, amount, reason: `Daily check-in streak ${streak}`, metadata: { streak, day: todayKey } }); }
+    catch (error) { if (error?.code !== 11000) throw error; claim = await CoinRewardClaim.findOne({ userId, claimKey }); }
+  }
+  if (!claim) throw new ApiError(StatusCodes.CONFLICT, "Daily check-in is already processing.");
+
+  if (amount > 0) {
+    reward = await economyService.issueReward({ userId, category: "daily_checkin", type: "daily_checkin", amount: claim.amount, key: claimKey, reason: claim.reason, metadata: { streak: claim.metadata?.streak || streak, day: todayKey } });
+    if (!reward) {
+      const completedClaim = await CoinRewardClaim.findOne({ userId, claimKey, status: "completed" });
+      if (!completedClaim) throw new ApiError(StatusCodes.TOO_MANY_REQUESTS, "Daily check-in is already processing.");
+      const transaction = await Transaction.findOne({ userId, idempotencyKey: claimKey });
+      const wallet = await Wallet.findOneAndUpdate({ userId, $or: [{ lastDailyCheckInAt: null }, { lastDailyCheckInAt: { $exists: false } }, { lastDailyCheckInAt: { $lt: today } }] }, { $set: { lastDailyCheckInAt: now, dailyCheckInStreak: completedClaim.metadata?.streak || streak } }, { new: true });
+      const recovered = wallet || await Wallet.findOne({ userId });
+      return { message: `Claimed +${completedClaim.amount} Coins for day ${completedClaim.metadata?.streak || streak}.`, claimedAmount: completedClaim.amount, balance: recovered.balance, availableBalance: recovered.balance, currency: "Coins", canClaimDailyBonus: false, nextClaimAvailableAt: new Date(today.getTime() + 86400000).toISOString(), streak: completedClaim.metadata?.streak || streak, transaction: formatTransaction(transaction) };
+    }
+  } else {
+    await CoinRewardClaim.updateOne({ userId, claimKey }, { $set: { status: "completed" } });
+  }
+
+  const updated = await Wallet.findOneAndUpdate(
+    { userId, $or: [{ lastDailyCheckInAt: null }, { lastDailyCheckInAt: { $exists: false } }, { lastDailyCheckInAt: { $lt: today } }] },
+    { $set: { lastDailyCheckInAt: now, dailyCheckInStreak: Number(claim.metadata?.streak || streak) } },
+    { new: true },
+  );
+  const finalWallet = updated || await Wallet.findOne({ userId });
+  const tx = reward?.transaction ? Transaction.findOne({ userId, idempotencyKey: claimKey }) : null;
+  const transaction = tx ? await tx : null;
+  emitWalletSync(userId, finalWallet, transaction);
+  const claimedAmount = reward?.amount ?? amount;
+  return { message: `Claimed +${claimedAmount} Coins for day ${claim.metadata?.streak || streak}.`, claimedAmount, balance: finalWallet.balance, availableBalance: finalWallet.balance, currency: "Coins", canClaimDailyBonus: false, nextClaimAvailableAt: new Date(today.getTime() + 86400000).toISOString(), streak: Number(claim.metadata?.streak || streak), transaction: formatTransaction(transaction) };
+};
+
+/**
+ * Legacy daily bonus endpoint retained for existing clients. The newer
+ * configurable streak reward is exposed separately as claimDailyCheckIn.
  */
 export const claimDailyBonus = async (userId) => {
   await getOrCreateWallet(userId);
-
-  const nowDate = new Date();
-  const cutoffDate = new Date(nowDate.getTime() - DAILY_BONUS_COOLDOWN_MS);
-
-  const updated = await Wallet.findOneAndUpdate(
-    {
-      userId,
-      $or: [
+  const now = new Date();
+  const availableBefore = new Date(now.getTime() - 86400000);
+  const amount = 100;
+  const key = `daily_bonus:${String(userId)}:${now.getTime()}`;
+  const achievementEngine = await import("../../badges/services/achievement-engine.service.js");
+  const { wallet, transaction } = await achievementEngine.runWithOptionalTransaction(async (session) => {
+    const walletDoc = await Wallet.findOneAndUpdate(
+      { userId, $or: [
         { lastDailyBonusClaim: null },
-        { lastDailyBonusClaim: { $lte: cutoffDate } },
-      ],
-    },
-    {
-      $inc: { balance: DAILY_BONUS_AMOUNT },
-      $set: { lastDailyBonusClaim: nowDate },
-    },
-    { new: true },
-  );
-
-  if (!updated) {
-    const current = await Wallet.findOne({ userId }).lean();
-    const lastClaim = current?.lastDailyBonusClaim
-      ? new Date(current.lastDailyBonusClaim).getTime()
-      : Date.now();
-    const hoursLeft = Math.max(
-      1,
-      Math.ceil((DAILY_BONUS_COOLDOWN_MS - (Date.now() - lastClaim)) / (1000 * 60 * 60)),
+        { lastDailyBonusClaim: { $exists: false } },
+        { lastDailyBonusClaim: { $lte: availableBefore } },
+      ] },
+      { $set: { lastDailyBonusClaim: now }, $inc: { balance: amount } },
+      { new: true, ...(session ? { session } : {}) },
     );
-    throw new ApiError(
-      StatusCodes.TOO_MANY_REQUESTS,
-      `Daily bonus already claimed. Please return in ${hoursLeft} hour(s).`,
-    );
-  }
-
-  const tx = await Transaction.create({
-    userId,
-    type: "bonus",
-    amount: DAILY_BONUS_AMOUNT,
-    balanceAfter: updated.balance,
-    status: "completed",
-    metadata: { reason: "Daily login bonus" },
+    if (!walletDoc) throw new ApiError(StatusCodes.TOO_MANY_REQUESTS, "Daily bonus already claimed. Try again after 24 hours.");
+    const created = await Transaction.create([{ userId, type: "bonus", amount, balanceAfter: walletDoc.balance, idempotencyKey: key, status: "completed", metadata: { reason: "Daily wallet bonus" } }], session ? [{ session }] : []);
+    return { wallet: walletDoc, transaction: Array.isArray(created) ? created[0] : created };
   });
-
-  const nextClaimAvailableAt = new Date(
-    nowDate.getTime() + DAILY_BONUS_COOLDOWN_MS,
-  ).toISOString();
-
-  emitWalletSync(
-    userId,
-    {
-      balance: updated.balance,
-      availableBalance: updated.balance,
-      totalSpent: updated.totalSpent,
-      totalReceived: updated.totalReceived,
-    },
-    tx,
-  );
-
-  return {
-    message: `Claimed +${DAILY_BONUS_AMOUNT} free coins!`,
-    claimedAmount: DAILY_BONUS_AMOUNT,
-    balance: updated.balance,
-    availableBalance: updated.balance,
-    currency: "Coins",
-    canClaimDailyBonus: false,
-    nextClaimAvailableAt,
-    transaction: formatTransaction(tx),
-  };
+  emitWalletSync(userId, wallet, transaction);
+  return { message: `Claimed +${amount} Coins daily bonus.`, claimedAmount: amount, balance: wallet.balance, availableBalance: wallet.balance, currency: "Coins", canClaimDailyBonus: false, nextClaimAvailableAt: new Date(now.getTime() + 86400000).toISOString(), transaction: formatTransaction(transaction) };
 };
 
 /**
@@ -265,6 +278,16 @@ export const deductCoins = async ({ userId, amount, session }) => {
   return updated;
 };
 
+export const rollbackDeduction = async ({ userId, amount }) => {
+  const updated = await Wallet.findOneAndUpdate(
+    { userId, totalSpent: { $gte: amount } },
+    { $inc: { balance: amount, totalSpent: -amount } },
+    { new: true },
+  );
+  if (updated) emitWalletSync(userId, updated);
+  return updated;
+};
+
 /**
  * Credits coins to a user's wallet (e.g. admin credit, refunds, or receiving gifts).
  */
@@ -284,9 +307,15 @@ export const creditCoins = async ({
   messageId = null,
   status = "completed",
   emitRealtime = true,
+  idempotencyKey = null,
   session,
 }) => {
   if (amount <= 0) return await getOrCreateWallet(userId);
+
+  if (idempotencyKey) {
+    const existing = await Transaction.findOne({ userId, idempotencyKey }).session(session || null);
+    if (existing) return await Wallet.findOne({ userId }).session(session || null);
+  }
 
   await getOrCreateWallet(userId);
 
@@ -320,6 +349,7 @@ export const creditCoins = async ({
         targetId,
         ...(messageId ? { messageId } : {}),
         status,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
         metadata,
       },
     ],
