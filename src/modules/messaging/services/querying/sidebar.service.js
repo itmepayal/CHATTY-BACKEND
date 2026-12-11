@@ -121,7 +121,7 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
     userRepository
       .find({ _id: { $in: targetUserIds } })
       .select(
-        "fullName email avatar bio lastSeen showOnlineStatus onlineStatusVisibility lastSeenVisibility profilePhotoVisibility aboutVisibility groupAddPermission lastSeenExceptions profilePhotoExceptions aboutExceptions groupAddExceptions readReceipts typingIndicator +publicKey",
+        "fullName email avatar bio customStatus lastSeen showOnlineStatus onlineStatusVisibility lastSeenVisibility profilePhotoVisibility aboutVisibility statusVisibility groupAddPermission lastSeenExceptions profilePhotoExceptions aboutExceptions statusExceptions statusIncluded groupAddExceptions readReceipts typingIndicator +publicKey",
       )
       .lean(),
     userRepository
@@ -151,7 +151,7 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
       const isBlockedByMe = myBlockedSet.has(otherId);
       const isBlockedEither = isBlockedByMe || blockerSet.has(otherId);
 
-      const canSee = (visibility, fallback, exceptions = []) =>
+      const canSee = (visibility, fallback, exceptions = [], included = []) =>
         !isBlockedEither &&
         canViewSync(
           visibility ?? fallback,
@@ -159,6 +159,7 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
           userId,
           targetSavedMeSet,
           exceptions,
+          included,
         );
 
       const showPhoto = canSee(
@@ -175,6 +176,12 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
         user.aboutVisibility,
         "everyone",
         user.aboutExceptions,
+      );
+      const showCustomStatus = canSee(
+        user.statusVisibility,
+        "contacts",
+        user.statusExceptions,
+        user.statusIncluded,
       );
 
       let effectiveOnlineVis = user.onlineStatusVisibility ?? "everyone";
@@ -242,12 +249,13 @@ export const getUsersForSidebar = async (userId, query = {}, options = {}) => {
         email: user.email,
         avatar: showPhoto ? user.avatar?.url || "" : "",
         bio: showAbout ? user.bio || "" : "",
-        customStatus: showAbout ? user.customStatus || "" : "",
+        customStatus: showCustomStatus ? user.customStatus || "" : "",
         lastSeen: showLastSeen ? user.lastSeen || null : null,
         showOnlineStatus: showOnline,
         readReceipts: canReceipt,
         typingIndicator: !isBlockedEither && user.typingIndicator !== false,
         isAboutRestricted: !showAbout,
+        isCustomStatusRestricted: !showCustomStatus,
         isPhotoRestricted: !showPhoto,
         isLastSeenRestricted: !showLastSeen,
         isOnlineRestricted: !showOnline,

@@ -151,6 +151,7 @@ export const findContactsAggregation = async (
                 avatar: "$contactDetails.avatar",
                 profilePic: "$contactDetails.profilePic",
                 bio: "$contactDetails.bio",
+                customStatus: "$contactDetails.customStatus",
                 phone: "$contactDetails.phone",
                 isOnline: "$contactDetails.isOnline",
                 lastSeen: "$contactDetails.lastSeen",
@@ -158,12 +159,15 @@ export const findContactsAggregation = async (
                 profilePhotoVisibility:
                   "$contactDetails.profilePhotoVisibility",
                 aboutVisibility: "$contactDetails.aboutVisibility",
+                statusVisibility: "$contactDetails.statusVisibility",
                 onlineStatusVisibility:
                   "$contactDetails.onlineStatusVisibility",
                 lastSeenVisibility: "$contactDetails.lastSeenVisibility",
                 profilePhotoExceptions:
                   "$contactDetails.profilePhotoExceptions",
                 aboutExceptions: "$contactDetails.aboutExceptions",
+                statusExceptions: "$contactDetails.statusExceptions",
+                statusIncluded: "$contactDetails.statusIncluded",
                 lastSeenExceptions: "$contactDetails.lastSeenExceptions",
                 status: "$contactDetails.status",
               },

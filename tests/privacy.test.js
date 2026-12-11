@@ -169,6 +169,28 @@ async function runTests() {
       assert.equal(res.body.data.groupAddPermission, "everyone");
     });
 
+    await testCase("1.4a Status contact lists accept owned contacts and reject non-contacts", async () => {
+      const accepted = await request(env.app)
+        .patch("/api/v1/users/privacy")
+        .set("Cookie", aliceCookies)
+        .send({ statusVisibility: "only_share_with", statusIncluded: [bobId] });
+      assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+      assert.deepEqual(accepted.body.data.statusIncluded.map(String), [bobId]);
+
+      const rejected = await request(env.app)
+        .patch("/api/v1/users/privacy")
+        .set("Cookie", aliceCookies)
+        .send({ statusExceptions: [charlieId] });
+      assert.equal(rejected.status, 400);
+      assert.match(rejected.body.message, /one of your contacts/);
+
+      const invalidId = await request(env.app)
+        .patch("/api/v1/users/privacy")
+        .set("Cookie", aliceCookies)
+        .send({ statusIncluded: ["not-an-object-id"] });
+      assert.equal(invalidId.status, 400);
+    });
+
     await testCase("1.5 PATCH rejects unknown fields with 400", async () => {
       const res = await request(env.app)
         .patch("/api/v1/users/privacy")
@@ -355,6 +377,127 @@ async function runTests() {
       const charlieView = await privacyService.getFilteredUserProfile(charlieId, aliceId);
       assert.equal(bobView.bio, "Software Engineer at Chatty");
       assert.equal(charlieView.bio, "");
+    });
+
+    await testCase("5.4 Status Updates privacy controls Custom Status independently of About Me", async () => {
+      await User.findByIdAndUpdate(
+        aliceId,
+        {
+          $set: {
+            bio: "About text",
+            customStatus: "Available",
+            aboutVisibility: "everyone",
+            statusVisibility: "contacts",
+            statusExceptions: [],
+            statusIncluded: [],
+          },
+        },
+      );
+
+      // TEST 7: About Me = Nobody, Status Updates = My contacts, Viewer = Accepted contact (Bob)
+      const aboutUpdate = await request(env.app)
+        .patch("/api/v1/users/privacy")
+        .set("Cookie", aliceCookies)
+        .send({ aboutVisibility: "nobody" });
+      assert.equal(aboutUpdate.status, 200, JSON.stringify(aboutUpdate.body));
+      assert.equal(aboutUpdate.body.data.aboutVisibility, "nobody");
+      assert.equal(aboutUpdate.body.data.statusVisibility, "contacts");
+      assert.equal("customStatusVisibility" in aboutUpdate.body.data, false);
+      assert.equal("customStatusExceptions" in aboutUpdate.body.data, false);
+
+      const bobView = await privacyService.getFilteredUserProfile(bobId, aliceId);
+      assert.equal(bobView.bio, "");
+      assert.equal(bobView.customStatus, "Available");
+      assert.equal(bobView.isAboutRestricted, true);
+      assert.equal(bobView.isCustomStatusRestricted, false);
+
+      const profileResponse = await request(env.app)
+        .get(`/api/v1/users/${aliceId}/profile`)
+        .set("Cookie", bobCookies);
+      assert.equal(profileResponse.status, 200, JSON.stringify(profileResponse.body));
+      const profile = profileResponse.body.data.user ?? profileResponse.body.data;
+      assert.equal(profile.bio ?? "", "");
+      assert.equal(profile.customStatus, "Available");
+      assert.equal(profile.isAboutRestricted, true);
+      assert.equal(profile.isCustomStatusRestricted, false);
+
+      // TEST 2: Status Updates = My contacts, Viewer = Non-contact (Charlie) -> hidden
+      const charlieContactView = await request(env.app)
+        .get(`/api/v1/users/${aliceId}/profile`)
+        .set("Cookie", charlie.cookies);
+      assert.equal(charlieContactView.status, 200);
+      const charlieProfile =
+        charlieContactView.body.data.user ?? charlieContactView.body.data;
+      assert.equal(charlieProfile.customStatus ?? "", "");
+      assert.equal(charlieProfile.isCustomStatusRestricted, true);
+
+      // TEST 3 & 4: Status Updates = My contacts, except... (Bob excluded)
+      const exceptRes = await request(env.app)
+        .patch("/api/v1/users/privacy")
+        .set("Cookie", aliceCookies)
+        .send({
+          aboutVisibility: "everyone",
+          statusVisibility: "contacts_except",
+          statusExceptions: [bobId],
+        });
+      assert.equal(exceptRes.status, 200, JSON.stringify(exceptRes.body));
+
+      const bobExcludedRes = await request(env.app)
+        .get(`/api/v1/users/${aliceId}/profile`)
+        .set("Cookie", bobCookies);
+      const bobExcludedProfile =
+        bobExcludedRes.body.data.user ?? bobExcludedRes.body.data;
+      assert.equal(bobExcludedProfile.bio, "About text");
+      assert.equal(bobExcludedProfile.isAboutRestricted, false);
+      assert.equal(bobExcludedProfile.customStatus ?? "", "");
+      assert.equal(bobExcludedProfile.isCustomStatusRestricted, true);
+
+      // Un-exclude Bob -> visible again
+      await request(env.app)
+        .patch("/api/v1/users/privacy")
+        .set("Cookie", aliceCookies)
+        .send({ statusExceptions: [] });
+      const bobIncludedBack = await privacyService.getFilteredUserProfile(bobId, aliceId);
+      assert.equal(bobIncludedBack.customStatus, "Available");
+      assert.equal(bobIncludedBack.isCustomStatusRestricted, false);
+
+      // TEST 5, 6 & 8: About = Everyone, Status Updates = Only share with... (empty -> Bob non-selected)
+      await request(env.app)
+        .patch("/api/v1/users/privacy")
+        .set("Cookie", aliceCookies)
+        .send({
+          aboutVisibility: "everyone",
+          statusVisibility: "only_share_with",
+          statusIncluded: [],
+        });
+      const bobNotSelected = await request(env.app)
+        .get(`/api/v1/users/${aliceId}/profile`)
+        .set("Cookie", bobCookies);
+      const bobNotSelectedProfile =
+        bobNotSelected.body.data.user ?? bobNotSelected.body.data;
+      assert.equal(bobNotSelectedProfile.bio, "About text");
+      assert.equal(bobNotSelectedProfile.isAboutRestricted, false);
+      assert.equal(bobNotSelectedProfile.customStatus ?? "", "");
+      assert.equal(bobNotSelectedProfile.isCustomStatusRestricted, true);
+
+      // Select Bob -> visible to Bob, hidden from Charlie
+      await request(env.app)
+        .patch("/api/v1/users/privacy")
+        .set("Cookie", aliceCookies)
+        .send({ statusIncluded: [bobId] });
+      const bobSelected = await privacyService.getFilteredUserProfile(bobId, aliceId);
+      const charlieNonSelected = await privacyService.getFilteredUserProfile(charlieId, aliceId);
+      assert.equal(bobSelected.customStatus, "Available");
+      assert.equal(bobSelected.isCustomStatusRestricted, false);
+      assert.equal(charlieNonSelected.customStatus, "");
+      assert.equal(charlieNonSelected.isCustomStatusRestricted, true);
+
+      // Obsolete customStatusVisibility field is rejected
+      const obsoletePatch = await request(env.app)
+        .patch("/api/v1/users/privacy")
+        .set("Cookie", aliceCookies)
+        .send({ customStatusVisibility: "everyone" });
+      assert.equal(obsoletePatch.status, 400);
     });
 
     /* ================================================================ */

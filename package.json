@@ -12,7 +12,10 @@
     "admin:rbac:verify": "node ./scripts/migrate-admin-rbac.js --verify",
     "gifts:isnew:dry-run": "node ./scripts/migrate-gift-is-new.js",
     "gifts:isnew:migrate": "node ./scripts/migrate-gift-is-new.js --execute",
-    "gifts:isnew:verify": "node ./scripts/migrate-gift-is-new.js --verify"
+    "gifts:isnew:verify": "node ./scripts/migrate-gift-is-new.js --verify",
+    "seed:chatty-test-users": "node ./scripts/seed-chatty-test-users.js --confirm-non-production",
+    "seed:chatty-test-users:dry-run": "node ./scripts/seed-chatty-test-users.js --dry-run --confirm-non-production",
+    "seed:chatty-test-users:cleanup": "node ./scripts/seed-chatty-test-users.js --cleanup --confirm-non-production"
   },
   "keywords": [],
   "author": "",

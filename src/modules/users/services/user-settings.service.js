@@ -2,6 +2,7 @@ import { StatusCodes } from "http-status-codes";
 import mongoose from "mongoose";
 import * as userRepository from "../repositories/user.repository.js";
 import * as groupRepository from "../../groups/repositories/group.repository.js";
+import Contact from "../../contacts/models/contact.model.js";
 import ApiError from "../../../shared/errors/api-error.js";
 import { assertBooleanFields } from "../../../shared/utils/validators.js";
 import {
@@ -86,7 +87,7 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
   const existingUser = await userRepository
     .findById(userId)
     .select(
-      "+appLockPinHash +chatLockPinHash +password +lockEpoch +chatLockEpoch +deviceAppLocks lockedChats appLockEnabled",
+      "+appLockPinHash +chatLockPinHash +password +lockEpoch +chatLockEpoch +deviceAppLocks lockedChats appLockEnabled aboutVisibility aboutExceptions",
     );
   if (!existingUser) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
@@ -182,6 +183,36 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
         }
         $set[key] = validatedIds;
       } else {
+        if (
+          key === "statusExceptions" ||
+          key === "statusIncluded"
+        ) {
+          const invalidId = rawIds.find(
+            (id) =>
+              !mongoose.Types.ObjectId.isValid(id) ||
+              String(new mongoose.Types.ObjectId(id)) !== id ||
+              id === String(userId),
+          );
+          if (invalidId) {
+            throw new ApiError(
+              StatusCodes.BAD_REQUEST,
+              `Invalid contact ID in "${key}".`,
+            );
+          }
+          if (rawIds.length) {
+            const eligibleContacts = await Contact.find({
+              ownerId: userId,
+              contactId: { $in: rawIds },
+            }).distinct("contactId");
+            const eligibleIds = new Set(eligibleContacts.map(String));
+            if (rawIds.some((id) => !eligibleIds.has(id))) {
+              throw new ApiError(
+                StatusCodes.BAD_REQUEST,
+                `Every ID in "${key}" must be one of your contacts.`,
+              );
+            }
+          }
+        }
         $set[key] = rawIds;
       }
     } else if (key === "badgeVisibility") {

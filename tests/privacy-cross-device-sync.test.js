@@ -447,6 +447,7 @@ test("Privacy Enforcement & Real-Time Cross-Device Settings Sync Suite", async (
       .set("Cookie", alice.cookies)
       .send({ aboutVisibility: "nobody" });
     assert.equal(webUpdate.status, 200);
+    assert.equal(webUpdate.body.data.statusVisibility, "only_share_with");
     const latestVersion = webUpdate.body.data.version;
 
     // Concurrent updates yield strictly increasing versions
@@ -482,6 +483,7 @@ test("Privacy Enforcement & Real-Time Cross-Device Settings Sync Suite", async (
     assert.equal(syncAck.ok, true);
     assert.ok(syncAck.version >= maxVersion);
     assert.equal(syncAck.settings.aboutVisibility, "contacts");
+    assert.equal(syncAck.settings.statusVisibility, "only_share_with");
     assert.equal(syncAck.settings.profilePhotoVisibility, "everyone");
 
     // 2nd Web browser session + 1st Web + Mobile all receive updates simultaneously

@@ -5,16 +5,16 @@
  */
 
 export const PUBLIC_USER_FIELDS =
-  "fullName username avatar bio customStatus profilePhotoVisibility aboutVisibility profilePhotoExceptions aboutExceptions status";
+  "fullName username avatar bio customStatus profilePhotoVisibility aboutVisibility statusVisibility profilePhotoExceptions aboutExceptions statusExceptions statusIncluded status";
 
 export const CONTACT_POPULATE_FIELDS =
-  "fullName username avatar lastSeen showOnlineStatus onlineStatusVisibility bio customStatus lastSeenVisibility profilePhotoVisibility aboutVisibility lastSeenExceptions profilePhotoExceptions aboutExceptions status";
+  "fullName username avatar lastSeen showOnlineStatus onlineStatusVisibility bio customStatus lastSeenVisibility profilePhotoVisibility aboutVisibility statusVisibility lastSeenExceptions profilePhotoExceptions aboutExceptions statusExceptions statusIncluded status";
 
 export const SEARCH_USER_FIELDS =
-  "fullName username avatar bio customStatus profilePhotoVisibility aboutVisibility profilePhotoExceptions aboutExceptions";
+  "fullName username avatar bio customStatus profilePhotoVisibility aboutVisibility statusVisibility profilePhotoExceptions aboutExceptions statusExceptions statusIncluded";
 
 export const CHAT_LIST_USER_FIELDS =
-  "fullName username avatar lastSeen showOnlineStatus onlineStatusVisibility bio customStatus lastSeenVisibility profilePhotoVisibility aboutVisibility lastSeenExceptions profilePhotoExceptions aboutExceptions";
+  "fullName username avatar lastSeen showOnlineStatus onlineStatusVisibility bio customStatus lastSeenVisibility profilePhotoVisibility aboutVisibility statusVisibility lastSeenExceptions profilePhotoExceptions aboutExceptions statusExceptions statusIncluded";
 
 export const USER_PROFILE = Object.freeze({
   FULL_NAME_MIN: 2,

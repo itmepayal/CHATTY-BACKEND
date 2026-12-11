@@ -17,6 +17,7 @@ import {
   toObjectId,
   isValidObjectId,
 } from "../../../shared/utils/object-id.util.js";
+import { STATUS_VIS } from "../constants/privacy.constants.js";
 
 const SENSITIVE_KEYS = [
   "password",
@@ -33,6 +34,15 @@ const SENSITIVE_KEYS = [
   "onlineStatusVisibility",
   "profilePhotoVisibility",
   "aboutVisibility",
+  "customStatusVisibility",
+  "customStatusExceptions",
+  "statusVisibility",
+  "statusExceptions",
+  "statusIncluded",
+  "lastSeenExceptions",
+  "profilePhotoExceptions",
+  "aboutExceptions",
+  "groupAddExceptions",
   "groupAddPermission",
   "readReceipts",
   "typingIndicator",
@@ -101,13 +111,13 @@ export const canView = async (
   if (await isBlockedEitherWay(oStr, vStr)) return false;
   if (visibility === "everyone") return true;
 
+  const isSavedContact = await isContact(ownerId, viewerId);
+  if (!isSavedContact) return false;
+
   if (visibility === "only_share_with") {
     const incSet = new Set((included || []).map(String));
     return incSet.has(vStr);
   }
-
-  const isSavedContact = await isContact(ownerId, viewerId);
-  if (!isSavedContact) return false;
 
   if (visibility === "contacts_except") {
     const excSet = new Set((exceptions || []).map(String));
@@ -136,11 +146,6 @@ export const canViewSync = (
   if (vis === "everyone") return true;
   if (vis === "nobody") return false;
 
-  if (vis === "only_share_with") {
-    const incSet = new Set((included || []).map(String));
-    return incSet.has(vStr);
-  }
-
   let isSavedContact = false;
   if (contacts instanceof Set) {
     isSavedContact = contacts.has(oStr) || contacts.has(vStr);
@@ -152,6 +157,11 @@ export const canViewSync = (
 
   if (!isSavedContact) return false;
 
+  if (vis === "only_share_with") {
+    const incSet = new Set((included || []).map(String));
+    return incSet.has(vStr);
+  }
+
   if (vis === "contacts_except") {
     const excSet = new Set((exceptions || []).map(String));
     if (excSet.has(vStr)) return false;
@@ -159,6 +169,14 @@ export const canViewSync = (
 
   return true;
 };
+
+const statusUpdatesPrivacyFor = (user) => ({
+  visibility: STATUS_VIS.includes(user?.statusVisibility)
+    ? user.statusVisibility
+    : "contacts",
+  exceptions: user?.statusExceptions || [],
+  included: user?.statusIncluded || [],
+});
 
 /**
  * Get authoritative lastSeenVisibility for a user.
@@ -277,6 +295,29 @@ export const canViewAbout = async (viewerId, targetUserId) => {
     targetUserId,
     viewerId,
     target.aboutExceptions || [],
+  );
+};
+
+/**
+ * Check if viewerId can view targetUserId's custom status using Status Updates privacy.
+ */
+export const canViewCustomStatus = async (viewerId, targetUserId) => {
+  if (String(viewerId) === String(targetUserId)) return true;
+  if (await isBlockedEitherWay(viewerId, targetUserId)) return false;
+
+  const target = await userRepository
+    .findById(targetUserId)
+    .select("statusVisibility statusExceptions statusIncluded")
+    .lean();
+  if (!target) return false;
+
+  const statusPrivacy = statusUpdatesPrivacyFor(target);
+  return canView(
+    statusPrivacy.visibility,
+    targetUserId,
+    viewerId,
+    statusPrivacy.exceptions,
+    statusPrivacy.included,
   );
 };
 
@@ -499,6 +540,7 @@ export const getFilteredUserProfile = async (viewerId, targetUserId) => {
       location: target.location || "",
       website: target.website || "",
       isAboutRestricted: false,
+      isCustomStatusRestricted: false,
       isPhotoRestricted: false,
       isLastSeenRestricted: false,
       isOnlineRestricted: false,
@@ -532,6 +574,7 @@ export const getFilteredUserProfile = async (viewerId, targetUserId) => {
       location: "",
       website: "",
       isAboutRestricted: true,
+      isCustomStatusRestricted: true,
       isPhotoRestricted: true,
       isLastSeenRestricted: true,
       isOnlineRestricted: true,
@@ -561,6 +604,15 @@ export const getFilteredUserProfile = async (viewerId, targetUserId) => {
     viewerId,
     inTargetContacts,
     target.aboutExceptions || [],
+  );
+  const statusPrivacy = statusUpdatesPrivacyFor(target);
+  const showCustomStatus = canViewSync(
+    statusPrivacy.visibility,
+    targetUserId,
+    viewerId,
+    inTargetContacts,
+    statusPrivacy.exceptions,
+    statusPrivacy.included,
   );
 
   let effectiveOnlineVis = target.onlineStatusVisibility ?? "everyone";
@@ -599,7 +651,7 @@ export const getFilteredUserProfile = async (viewerId, targetUserId) => {
     username: target.username || "",
     avatar: showPhoto ? target.avatar?.url || target.avatar || "" : null,
     bio: showAbout ? target.bio || "" : "",
-    customStatus: showAbout ? target.customStatus || "" : "",
+    customStatus: showCustomStatus ? target.customStatus || "" : "",
     lastSeen: showLastSeen ? target.lastSeen || null : null,
     showOnlineStatus: showOnline,
     readReceipts: canReceipt,
@@ -607,6 +659,7 @@ export const getFilteredUserProfile = async (viewerId, targetUserId) => {
     location: showAbout ? target.location || "" : "",
     website: showAbout ? target.website || "" : "",
     isAboutRestricted: !showAbout,
+    isCustomStatusRestricted: !showCustomStatus,
     isPhotoRestricted: !showPhoto,
     isLastSeenRestricted: !showLastSeen,
     isOnlineRestricted: !showOnline,
@@ -655,6 +708,7 @@ export const sanitizeUserForViewer = async (user, viewerId) => {
     obj.isLastSeenRestricted = true;
     obj.isOnlineRestricted = true;
     obj.isAboutRestricted = true;
+    obj.isCustomStatusRestricted = true;
     obj.canAddToGroup = false;
     obj.canAddContact = false;
     return sanitizePrivateKeys(obj);
@@ -682,6 +736,15 @@ export const sanitizeUserForViewer = async (user, viewerId) => {
     vId,
     inTargetContacts,
     obj.aboutExceptions || [],
+  );
+  const statusPrivacy = statusUpdatesPrivacyFor(obj);
+  const customStatusOk = canViewSync(
+    statusPrivacy.visibility,
+    ownerId,
+    vId,
+    inTargetContacts,
+    statusPrivacy.exceptions,
+    statusPrivacy.included,
   );
 
   let effectiveOnlineVis =
@@ -714,6 +777,7 @@ export const sanitizeUserForViewer = async (user, viewerId) => {
   obj.isLastSeenRestricted = !lastSeenOk;
   obj.isOnlineRestricted = !onlineOk;
   obj.isAboutRestricted = !aboutOk;
+  obj.isCustomStatusRestricted = !customStatusOk;
 
   if (!photoOk) {
     if (typeof obj.avatar === "object" && obj.avatar !== null) {
@@ -732,10 +796,10 @@ export const sanitizeUserForViewer = async (user, viewerId) => {
   if (!aboutOk) {
     obj.bio = "";
     obj.about = "";
-    obj.customStatus = "";
     obj.location = "";
     obj.website = "";
   }
+  if (!customStatusOk) obj.customStatus = "";
 
   return sanitizePrivateKeys(obj);
 };
@@ -810,6 +874,7 @@ export const sanitizeUsersForViewer = async (users, viewerId) => {
       obj.isLastSeenRestricted = true;
       obj.isOnlineRestricted = true;
       obj.isAboutRestricted = true;
+      obj.isCustomStatusRestricted = true;
       obj.canAddToGroup = false;
       obj.canAddContact = false;
       return sanitizePrivateKeys(obj);
@@ -837,6 +902,15 @@ export const sanitizeUsersForViewer = async (users, viewerId) => {
       vId,
       inTargetContacts,
       obj.aboutExceptions || [],
+    );
+    const statusPrivacy = statusUpdatesPrivacyFor(obj);
+    const customStatusOk = canViewSync(
+      statusPrivacy.visibility,
+      ownerId,
+      vId,
+      inTargetContacts,
+      statusPrivacy.exceptions,
+      statusPrivacy.included,
     );
     let effectiveOnlineVis =
       obj.showOnlineStatus === false
@@ -868,6 +942,7 @@ export const sanitizeUsersForViewer = async (users, viewerId) => {
     obj.isLastSeenRestricted = !lastSeenOk;
     obj.isOnlineRestricted = !onlineOk;
     obj.isAboutRestricted = !aboutOk;
+    obj.isCustomStatusRestricted = !customStatusOk;
 
     if (!photoOk) {
       obj.avatar = null;
@@ -882,10 +957,10 @@ export const sanitizeUsersForViewer = async (users, viewerId) => {
     if (!aboutOk) {
       obj.bio = "";
       obj.about = "";
-      obj.customStatus = "";
       obj.location = "";
       obj.website = "";
     }
+    if (!customStatusOk) obj.customStatus = "";
 
     return sanitizePrivateKeys(obj);
   });
@@ -906,7 +981,6 @@ export const buildPrivacyAwareNotification = async ({
   if (blocked) {
     return null;
   }
-
   const showAvatar = await canViewProfilePhoto(rId, sId);
 
   const senderName = sender?.fullName || "Chatty User";
@@ -954,6 +1028,7 @@ const privacyService = {
   canViewOnlineStatus,
   canViewProfilePhoto,
   canViewAbout,
+  canViewCustomStatus,
   canAddUserToGroup,
   canSendReadReceipt,
   canSendTypingIndicator,

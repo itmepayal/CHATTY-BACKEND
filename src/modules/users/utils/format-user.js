@@ -32,6 +32,7 @@ const formatUser = (user) => {
     lastSeenVisibility: u.lastSeenVisibility ?? "everyone",
     profilePhotoVisibility: u.profilePhotoVisibility ?? "everyone",
     aboutVisibility: u.aboutVisibility ?? "everyone",
+    statusVisibility: u.statusVisibility ?? "contacts",
     groupAddPermission: u.groupAddPermission ?? "everyone",
     readReceipts: u.readReceipts !== false,
     typingIndicator: u.typingIndicator !== false,
