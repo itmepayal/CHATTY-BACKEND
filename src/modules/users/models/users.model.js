@@ -567,6 +567,17 @@ const UserSchema = new mongoose.Schema(
       default: true,
     },
 
+    chatPreferencesVersion: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    chatPreferencesUpdatedAt: {
+      type: Date,
+      default: null,
+    },
+
     notificationSettings: {
       masterEnabled: {
         type: Boolean,
@@ -729,6 +740,9 @@ const UserSchema = new mongoose.Schema(
       enum: ["12h", "24h", "12-hour", "24-hour"],
       default: "12h",
     },
+
+    appearanceVersion: { type: Number, default: 0 },
+    appearanceUpdatedAt: { type: Date, default: null },
   },
   {
     timestamps: true,

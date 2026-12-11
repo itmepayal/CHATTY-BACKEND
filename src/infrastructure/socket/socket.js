@@ -889,6 +889,53 @@ export const broadcastOnline = async () => {
   }
 };
 
+const directTypingSockets = new Map();
+const TYPING_IDLE_TIMEOUT_MS = 6000;
+
+const clearDirectTyping = (socket, to) => {
+  const userId = String(socket?.data?.userId || "");
+  const targetId = String(to || "");
+  if (!userId || !targetId) return;
+
+  const timeout = socket.data?.typingTimeouts?.get(targetId);
+  if (timeout) clearTimeout(timeout);
+  socket.data?.typingTimeouts?.delete(targetId);
+  socket.data?.typingTo?.delete(targetId);
+
+  const key = `${userId}:${targetId}`;
+  const activeSockets = directTypingSockets.get(key);
+  if (!activeSockets) return;
+  activeSockets.delete(socket.id);
+  if (activeSockets.size) return;
+
+  directTypingSockets.delete(key);
+  io.to(targetId).emit("typing", { from: userId, isTyping: false });
+};
+
+const startDirectTyping = (socket, to) => {
+  const userId = String(socket.data.userId);
+  const targetId = String(to);
+  const key = `${userId}:${targetId}`;
+  let activeSockets = directTypingSockets.get(key);
+  if (!activeSockets) {
+    activeSockets = new Set();
+    directTypingSockets.set(key, activeSockets);
+  }
+  const wasTyping = activeSockets.size > 0;
+  activeSockets.add(socket.id);
+  socket.data.typingTo.add(targetId);
+
+  const previousTimeout = socket.data.typingTimeouts.get(targetId);
+  if (previousTimeout) clearTimeout(previousTimeout);
+  const timeout = setTimeout(() => clearDirectTyping(socket, targetId), TYPING_IDLE_TIMEOUT_MS);
+  timeout.unref?.();
+  socket.data.typingTimeouts.set(targetId, timeout);
+
+  if (!wasTyping) {
+    io.to(targetId).emit("typing", { from: userId, isTyping: true });
+  }
+};
+
 export const refreshPrivacy = async (userId) => {
   const uId = String(userId);
   invalidateBlockCacheForUser(uId);
@@ -952,9 +999,8 @@ export const refreshPrivacy = async (userId) => {
         if (sock) {
           if (sock.data?.typingTo?.size) {
             for (const to of sock.data.typingTo) {
-              io.to(to).emit("typing", { from: uId, isTyping: false });
+              clearDirectTyping(sock, to);
             }
-            sock.data.typingTo.clear();
           }
           if (sock.data?.typingGroups?.size) {
             for (const gId of sock.data.typingGroups) {
@@ -1032,9 +1078,10 @@ io.on("connection", (socket) => {
   }
 
   socket.data.typingTo = new Set();
+  socket.data.typingTimeouts = new Map();
   socket.data.typingGroups = new Set();
 
-  const lastEmit = { typing: 0, groupTyping: 0 };
+  const lastEmit = { groupTyping: 0 };
   const THROTTLE_MS = SOCKET_THROTTLE_MS;
 
   socket.on(
@@ -1098,6 +1145,9 @@ io.on("connection", (socket) => {
     "chat:close",
     safeHandler("chat:close", () => {
       console.log(`[socket] user ${userId} closed active chat`);
+      if (socket.data.activeChatId) {
+        clearDirectTyping(socket, socket.data.activeChatId);
+      }
       socket.data.activeChatId = null;
     }),
   );
@@ -1219,17 +1269,10 @@ io.on("connection", (socket) => {
       const isTyping = Boolean(payload.isTyping);
 
       if (isTyping) {
-        const now = Date.now();
-
-        if (now - lastEmit.typing < THROTTLE_MS) return;
-        lastEmit.typing = now;
-
-        socket.data.typingTo.add(to);
+        startDirectTyping(socket, to);
       } else {
-        socket.data.typingTo.delete(to);
+        clearDirectTyping(socket, to);
       }
-
-      io.to(to).emit("typing", { from: userId, isTyping });
     }),
   );
 
@@ -1315,12 +1358,9 @@ io.on("connection", (socket) => {
     "disconnect",
     safeHandler("disconnect", async () => {
       console.log(`[socket] disconnected: user ${userId}, socket ${socket.id}`);
-      socket.data.typingTo?.forEach((to) =>
-        io.to(to).emit("typing", {
-          from: userId,
-          isTyping: false,
-        }),
-      );
+      for (const to of [...(socket.data.typingTo || [])]) {
+        clearDirectTyping(socket, to);
+      }
 
       if (socket.data.typingGroups?.size) {
         const groupIds = Array.from(socket.data.typingGroups);

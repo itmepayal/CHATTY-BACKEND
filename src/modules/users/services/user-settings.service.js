@@ -377,13 +377,17 @@ export const setPrivacy = async (userId, body = {}, options = {}) => {
 export const getChatPreferences = async (userId) => {
   const user = await userRepository
     .findById(userId)
-    .select("enterToSend largeEmoji autoScroll");
+    .select("enterToSend largeEmoji autoScroll chatPreferencesVersion chatPreferencesUpdatedAt");
   if (!user) throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
 
   return {
     enterToSend: user.enterToSend !== false,
     largeEmoji: user.largeEmoji !== false,
     autoScroll: user.autoScroll !== false,
+    version: Number(user.chatPreferencesVersion || 0),
+    updatedAt: user.chatPreferencesUpdatedAt
+      ? new Date(user.chatPreferencesUpdatedAt).toISOString()
+      : null,
   };
 };
 
@@ -400,24 +404,56 @@ export const setChatPreferences = async (userId, body) => {
 
   const $set = assertBooleanFields(normalized, CHAT_PREF_FIELDS, "chat-pref");
 
+  if (!Object.keys($set).length) {
+    return getChatPreferences(userId);
+  }
+
+  const updatedAt = new Date();
+
   const updated = await userRepository
-    .findByIdAndUpdate(userId, { $set }, { new: true, runValidators: true })
-    .select("enterToSend largeEmoji autoScroll");
+    .findByIdAndUpdate(
+      userId,
+      {
+        $set: { ...$set, chatPreferencesUpdatedAt: updatedAt },
+        $inc: { chatPreferencesVersion: 1 },
+      },
+      { new: true, runValidators: true },
+    )
+    .select("enterToSend largeEmoji autoScroll chatPreferencesVersion chatPreferencesUpdatedAt");
 
   if (!updated) throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
 
-  return {
+  const preferences = {
     enterToSend: updated.enterToSend !== false,
     largeEmoji: updated.largeEmoji !== false,
     autoScroll: updated.autoScroll !== false,
+    version: Number(updated.chatPreferencesVersion || 0),
+    updatedAt: updated.chatPreferencesUpdatedAt
+      ? new Date(updated.chatPreferencesUpdatedAt).toISOString()
+      : updatedAt.toISOString(),
   };
+
+  // io.to(userId) targets only verified sockets authenticated as this user.
+  // Emit after MongoDB confirms the update so all clients receive persisted state.
+  io.to(String(userId)).emit("chat-preferences:updated", {
+    userId: String(userId),
+    preferences: {
+      enterToSend: preferences.enterToSend,
+      largeEmoji: preferences.largeEmoji,
+      autoScroll: preferences.autoScroll,
+    },
+    version: preferences.version,
+    updatedAt: preferences.updatedAt,
+  });
+
+  return preferences;
 };
 
 export const getAppearanceSettings = async (userId) => {
   const user = await userRepository
     .findById(userId)
     .select(
-      "theme fontSize bubbleStyle density showTimestamps timeFormat appearanceTheme appearanceFontSize appearanceBubbleStyle appearanceDensity appearanceTimestamps appearanceTimeFormat",
+      "theme fontSize bubbleStyle density showTimestamps timeFormat appearanceTheme appearanceFontSize appearanceBubbleStyle appearanceDensity appearanceTimestamps appearanceTimeFormat appearanceVersion appearanceUpdatedAt",
     );
   if (!user) throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
 
@@ -434,6 +470,8 @@ export const getAppearanceSettings = async (userId) => {
   return {
     appearance,
     ...appearance,
+    version: Number(user.appearanceVersion || 0),
+    updatedAt: user.appearanceUpdatedAt ? new Date(user.appearanceUpdatedAt).toISOString() : null,
   };
 };
 
@@ -530,10 +568,18 @@ export const setAppearanceSettings = async (userId, body) => {
       "No appearance fields provided.",
     );
 
+  const updatedAt = new Date();
   const updated = await userRepository
-    .findByIdAndUpdate(userId, { $set }, { new: true, runValidators: true })
+    .findByIdAndUpdate(
+      userId,
+      {
+        $set: { ...$set, appearanceUpdatedAt: updatedAt },
+        $inc: { appearanceVersion: 1 },
+      },
+      { new: true, runValidators: true },
+    )
     .select(
-      "theme fontSize bubbleStyle density showTimestamps timeFormat appearanceTheme appearanceFontSize appearanceBubbleStyle appearanceDensity appearanceTimestamps appearanceTimeFormat",
+      "theme fontSize bubbleStyle density showTimestamps timeFormat appearanceTheme appearanceFontSize appearanceBubbleStyle appearanceDensity appearanceTimestamps appearanceTimeFormat appearanceVersion appearanceUpdatedAt",
     );
 
   if (!updated) throw new ApiError(StatusCodes.NOT_FOUND, "User not found.");
@@ -552,11 +598,16 @@ export const setAppearanceSettings = async (userId, body) => {
   const result = {
     appearance,
     ...appearance,
+    version: Number(updated.appearanceVersion || 0),
+    updatedAt: updated.appearanceUpdatedAt
+      ? new Date(updated.appearanceUpdatedAt).toISOString()
+      : updatedAt.toISOString(),
   };
   io.to(String(userId)).emit("settings:appearance:updated", {
     userId: String(userId),
     appearance,
-    updatedAt: new Date().toISOString(),
+    version: result.version,
+    updatedAt: result.updatedAt,
   });
   return result;
 };

@@ -246,6 +246,7 @@ export const markMessagesSeen = async (userId, otherUserId) => {
     .select("_id");
 
   const ids = unseen.map((m) => m._id);
+  let markedCount = 0;
 
   if (ids.length) {
     const now = new Date();
@@ -254,29 +255,40 @@ export const markMessagesSeen = async (userId, otherUserId) => {
     );
 
     if (canReceipt) {
-      await messageRepository.updateMany({ _id: { $in: ids } }, [
-        {
-          $set: {
-            status: "seen",
-            seenAt: now,
-            receiverReadAt: now,
-            deliveredAt: { $ifNull: ["$deliveredAt", now] },
+      const updateResult = await messageRepository.updateMany(
+        { _id: { $in: ids }, receiverReadAt: null },
+        [
+          {
+            $set: {
+              status: "seen",
+              seenAt: now,
+              receiverReadAt: now,
+              deliveredAt: { $ifNull: ["$deliveredAt", now] },
+            },
           },
-        },
-      ]);
+        ],
+      );
+      markedCount = Number(
+        updateResult?.modifiedCount ?? updateResult?.nModified ?? 0,
+      );
 
-      const seenPayload = {
-        messageIds: ids,
-        seenBy: userId,
-        seenAt: now,
-      };
+      if (markedCount > 0) {
+        const seenPayload = {
+          messageIds: ids,
+          seenBy: userId,
+          seenAt: now,
+        };
 
-      io.to(otherUserId.toString()).emit("messagesSeen", seenPayload);
-      io.to(userId.toString()).emit("messagesSeen", seenPayload);
+        io.to(otherUserId.toString()).emit("messagesSeen", seenPayload);
+        io.to(userId.toString()).emit("messagesSeen", seenPayload);
+      }
     } else {
-      await messageRepository.updateMany(
-        { _id: { $in: ids } },
+      const updateResult = await messageRepository.updateMany(
+        { _id: { $in: ids }, receiverReadAt: null },
         { $set: { receiverReadAt: now } },
+      );
+      markedCount = Number(
+        updateResult?.modifiedCount ?? updateResult?.nModified ?? 0,
       );
     }
   }
@@ -287,7 +299,7 @@ export const markMessagesSeen = async (userId, otherUserId) => {
   ]);
 
   return {
-    count: ids.length,
+    count: markedCount,
     conversationId: otherUserId.toString(),
     unreadCount: 0,
     message: "Messages marked as seen.",

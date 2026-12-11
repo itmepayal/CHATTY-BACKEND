@@ -182,7 +182,7 @@ export const PRIVACY_PROJECTION_FIELDS =
   "showOnlineStatus onlineStatusVisibility readReceipts typingIndicator lastSeenVisibility profilePhotoVisibility aboutVisibility statusVisibility groupAddPermission lastSeenExceptions profilePhotoExceptions aboutExceptions statusExceptions statusIncluded groupAddExceptions silenceUnknownCallers appLockEnabled appLockTimeout lockedChats badgeVisibility privacyVersion privacyUpdatedAt";
 
 export const CHAT_PREF_PROJECTION_FIELDS =
-  "enterToSend largeEmoji autoScroll";
+  "enterToSend largeEmoji autoScroll chatPreferencesVersion chatPreferencesUpdatedAt";
 
 export const APPEARANCE_PROJECTION_FIELDS =
   "theme fontSize bubbleStyle density showTimestamps timeFormat appearanceTheme appearanceFontSize appearanceBubbleStyle appearanceDensity appearanceTimestamps appearanceTimeFormat";

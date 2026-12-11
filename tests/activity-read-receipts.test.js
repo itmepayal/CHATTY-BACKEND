@@ -121,6 +121,34 @@ async function runActivityReadReceiptsTests() {
         .send({ readReceipts: true, typingIndicator: true });
     });
 
+    await testCase("1.4 Message delivery reaches every connected device in the recipient room", async () => {
+      const bobSocket2 = ioClient(`http://127.0.0.1:${env.port}`, {
+        auth: { token: bob.accessToken },
+        extraHeaders: { Cookie: bob.cookies },
+        transports: ["websocket"],
+        reconnection: false,
+      });
+      await new Promise((resolve) => bobSocket2.on("connect", resolve));
+
+      const secondaryMessage = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Timeout waiting for newMessage on second device")), 3000);
+        bobSocket2.once("newMessage", (message) => {
+          clearTimeout(timer);
+          resolve(message);
+        });
+      });
+      const sent = await request(env.app)
+        .post(`/api/v1/messages/send/${bobId}`)
+        .set("Cookie", alice.cookies)
+        .send({ text: "Room fanout to the second device" });
+
+      assert.equal(sent.status, 201);
+      const received = await secondaryMessage;
+      assert.equal(String(received.senderId), aliceId);
+      assert.equal(String(received.receiverId), bobId);
+      bobSocket2.disconnect();
+    });
+
     /* ================================================================ */
     /* 2. Direct Messaging Mutual Read Receipts Matrix                  */
     /* ================================================================ */
@@ -144,14 +172,24 @@ async function runActivityReadReceiptsTests() {
       assert.equal(sendRes.status, 201);
       const msgId = sendRes.body.data._id || sendRes.body.data.id;
 
+      const aliceSocket2 = ioClient(`http://127.0.0.1:${env.port}`, {
+        auth: { token: alice.accessToken },
+        extraHeaders: { Cookie: alice.cookies },
+        transports: ["websocket"],
+        reconnection: false,
+      });
+      await new Promise((resolve) => aliceSocket2.on("connect", resolve));
+
       // Bob marks seen
-      const seenEventPromise = new Promise((resolve, reject) => {
+      const waitForSeen = (socket) => new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("Timeout waiting for messagesSeen")), 3000);
-        alice.socket.once("messagesSeen", (data) => {
+        socket.once("messagesSeen", (data) => {
           clearTimeout(timer);
           resolve(data);
         });
       });
+      const primarySeen = waitForSeen(alice.socket);
+      const secondarySeen = waitForSeen(aliceSocket2);
 
       const seenRes = await request(env.app)
         .patch(`/api/v1/messages/seen/${aliceId}`)
@@ -159,8 +197,10 @@ async function runActivityReadReceiptsTests() {
 
       assert.equal(seenRes.status, 200);
 
-      const seenEvent = await seenEventPromise;
+      const [seenEvent, secondarySeenEvent] = await Promise.all([primarySeen, secondarySeen]);
       assert.equal(String(seenEvent.seenBy), bobId);
+      assert.ok(secondarySeenEvent.messageIds.map(String).includes(String(msgId)));
+      aliceSocket2.disconnect();
 
       // Verify Alice gets messages and status is 'seen'
       const aliceView = await request(env.app)
@@ -169,6 +209,21 @@ async function runActivityReadReceiptsTests() {
 
       const sentMsg = aliceView.body.data.find((m) => String(m.id || m._id) === String(msgId));
       assert.equal(sentMsg.status, "seen");
+
+      let duplicateSeenEvents = 0;
+      const onDuplicateSeen = (payload) => {
+        if (payload?.messageIds?.some((id) => String(id) === String(msgId))) {
+          duplicateSeenEvents += 1;
+        }
+      };
+      alice.socket.on("messagesSeen", onDuplicateSeen);
+      const repeatedSeen = await request(env.app)
+        .patch(`/api/v1/messages/seen/${aliceId}`)
+        .set("Cookie", bob.cookies);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      alice.socket.off("messagesSeen", onDuplicateSeen);
+      assert.equal(repeatedSeen.body.data.count, 0);
+      assert.equal(duplicateSeenEvents, 0, "already-read messages must not emit duplicate receipts");
     });
 
     await testCase("2.2 Direct Read Receipts: ON / OFF masks 'seen' to 'delivered'", async () => {
@@ -393,19 +448,32 @@ async function runActivityReadReceiptsTests() {
         .set("Cookie", bob.cookies)
         .send({ typingIndicator: true });
 
-      const typingReceivedPromise = new Promise((resolve, reject) => {
+      const bobSocket2 = ioClient(`http://127.0.0.1:${env.port}`, {
+        auth: { token: bob.accessToken },
+        extraHeaders: { Cookie: bob.cookies },
+        transports: ["websocket"],
+        reconnection: false,
+      });
+      await new Promise((resolve) => bobSocket2.on("connect", resolve));
+
+      const waitForTyping = (socket) => new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error("Timeout waiting for typing event")), 3000);
-        bob.socket.once("typing", (data) => {
+        socket.once("typing", (data) => {
           clearTimeout(timeout);
           resolve(data);
         });
       });
+      const primaryTyping = waitForTyping(bob.socket);
+      const secondaryTyping = waitForTyping(bobSocket2);
 
       alice.socket.emit("typing", { to: bobId, isTyping: true });
 
-      const typingData = await typingReceivedPromise;
+      const [typingData, secondaryTypingData] = await Promise.all([primaryTyping, secondaryTyping]);
       assert.equal(String(typingData.from), aliceId);
       assert.equal(typingData.isTyping, true);
+      assert.equal(String(secondaryTypingData.from), aliceId);
+      assert.equal(secondaryTypingData.isTyping, true);
+      bobSocket2.disconnect();
     });
 
     await testCase("4.2 Direct Typing: Sender with typingIndicator:false is dropped on server", async () => {
@@ -479,7 +547,55 @@ async function runActivityReadReceiptsTests() {
       await stopTypingPromise;
     });
 
-    await testCase("4.5 Group Typing: Member with typingIndicator:false is dropped on server", async () => {
+    await testCase("4.5 Direct typing stays active while another sender device disconnects", async () => {
+      await request(env.app)
+        .patch("/api/v1/users/privacy")
+        .set("Cookie", alice.cookies)
+        .send({ typingIndicator: true });
+
+      const aliceSocket2 = ioClient(`http://127.0.0.1:${env.port}`, {
+        auth: { token: alice.accessToken },
+        extraHeaders: { Cookie: alice.cookies },
+        transports: ["websocket"],
+        reconnection: false,
+      });
+      await new Promise((resolve) => aliceSocket2.on("connect", resolve));
+
+      const waitForTyping = (isTyping) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Timeout waiting for typing=${isTyping}`)), 3000);
+        const handler = (data) => {
+          if (String(data.from) !== aliceId || data.isTyping !== isTyping) return;
+          clearTimeout(timer);
+          bob.socket.off("typing", handler);
+          resolve(data);
+        };
+        bob.socket.on("typing", handler);
+      });
+
+      const startEvent = waitForTyping(true);
+      alice.socket.emit("typing", { to: bobId, isTyping: true });
+      await startEvent;
+
+      aliceSocket2.emit("typing", { to: bobId, isTyping: true });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      aliceSocket2.disconnect();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      let stoppedEarly = false;
+      const earlyStop = (data) => {
+        if (String(data.from) === aliceId && data.isTyping === false) stoppedEarly = true;
+      };
+      bob.socket.on("typing", earlyStop);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      bob.socket.off("typing", earlyStop);
+      assert.equal(stoppedEarly, false, "disconnecting one device must not stop another active device");
+
+      const stopEvent = waitForTyping(false);
+      alice.socket.emit("typing", { to: bobId, isTyping: false });
+      await stopEvent;
+    });
+
+    await testCase("4.6 Group Typing: Member with typingIndicator:false is dropped on server", async () => {
       // Charlie has typingIndicator: false
       let receivedGroupTyping = false;
       const groupHandler = () => { receivedGroupTyping = true; };
@@ -492,7 +608,7 @@ async function runActivityReadReceiptsTests() {
       assert.equal(receivedGroupTyping, false, "Group typing must be dropped when sender has typingIndicator:false");
     });
 
-    await testCase("4.6 Group Typing: Member with typingIndicator:true broadcasts to group", async () => {
+    await testCase("4.7 Group Typing: Member with typingIndicator:true broadcasts to group", async () => {
       // Bob has typingIndicator: true
       const typingPromise = new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error("Timeout waiting for group typing")), 3000);

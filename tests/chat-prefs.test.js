@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import request from "supertest";
+import { io as ioClient } from "socket.io-client";
 import { setupTestEnvironment, teardownTestEnvironment } from "./test-env.js";
 import { createAndLoginUsers, TEST_PASSWORD } from "./auth-helper.js";
 import User from "../src/modules/users/models/users.model.js";
@@ -42,16 +43,68 @@ async function runTests() {
 
     // 2. PATCH /api/v1/users/chat-prefs with { enterToSend: false } succeeds
     await testCase("PATCH /api/v1/users/chat-prefs with { enterToSend: false } succeeds", async () => {
+      const secondAliceSocket = ioClient(`http://127.0.0.1:${env.port}`, {
+        auth: { token: alice.accessToken },
+        transports: ["websocket"],
+        reconnection: false,
+      });
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("Second Alice session did not connect")), 3000);
+        secondAliceSocket.once("connect", () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+        secondAliceSocket.once("connect_error", (error) => {
+          clearTimeout(timeout);
+          reject(error);
+        });
+      });
+      let bobReceivedPrivatePreference = false;
+      const onBobPreferenceUpdate = () => {
+        bobReceivedPrivatePreference = true;
+      };
+      bob.socket.on("chat-preferences:updated", onBobPreferenceUpdate);
+      const socketEvent = new Promise((resolve, reject) => {
+        const timeout = setTimeout(
+          () => reject(new Error("Alice did not receive the chat preference event")),
+          3000,
+        );
+        alice.socket.once("chat-preferences:updated", (payload) => {
+          clearTimeout(timeout);
+          resolve(payload);
+        });
+      });
+      const secondSocketEvent = new Promise((resolve, reject) => {
+        const timeout = setTimeout(
+          () => reject(new Error("Second Alice session did not receive the chat preference event")),
+          3000,
+        );
+        secondAliceSocket.once("chat-preferences:updated", (payload) => {
+          clearTimeout(timeout);
+          resolve(payload);
+        });
+      });
       const res = await request(env.app)
         .patch("/api/v1/users/chat-prefs")
         .set("Cookie", cookies)
         .send({ enterToSend: false });
+      const [event, secondEvent] = await Promise.all([socketEvent, secondSocketEvent]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      bob.socket.off("chat-preferences:updated", onBobPreferenceUpdate);
+      secondAliceSocket.disconnect();
 
       assert.equal(res.status, 200, `Expected 200, got ${res.status}: ${JSON.stringify(res.body)}`);
       assert.equal(res.body.success, true);
       assert.equal(res.body.data.enterToSend, false);
       assert.equal(res.body.data.largeEmoji, true);
       assert.equal(res.body.data.autoScroll, true);
+      assert.equal(res.body.data.version, 1);
+      assert.ok(res.body.data.updatedAt);
+      assert.equal(event.userId, String(alice.user._id));
+      assert.equal(event.preferences.enterToSend, false);
+      assert.equal(event.version, res.body.data.version);
+      assert.equal(secondEvent.version, res.body.data.version);
+      assert.equal(bobReceivedPrivatePreference, false);
     });
 
     // 3. PATCH /api/v1/users/chat-prefs with { largeEmoji: false } succeeds

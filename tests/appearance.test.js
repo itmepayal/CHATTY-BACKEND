@@ -24,7 +24,7 @@ async function runTests() {
 
   try {
     const sessions = await createAndLoginUsers(env.app, env.port);
-    const { alice } = sessions;
+    const { alice, bob } = sessions;
     const cookies = alice.cookies;
 
     // 1. GET /api/v1/users/appearance returns default settings
@@ -50,19 +50,39 @@ async function runTests() {
       assert.equal(data.appearance.density, "comfortable");
       assert.equal(data.appearance.showTimestamps, true);
       assert.equal(data.appearance.timeFormat, "12h");
+      assert.equal(data.version, 0);
     });
 
     // 2. PATCH /api/v1/users/appearance with { theme: "nord" } fixes the reported bug
     await testCase("PATCH /api/v1/users/appearance with { theme: 'nord' } succeeds", async () => {
+      const eventPromise = new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("Appearance update event was not broadcast")), 3000);
+        alice.socket.once("settings:appearance:updated", (payload) => {
+          clearTimeout(timeout);
+          resolve(payload);
+        });
+      });
+      let leakedToBob = false;
+      const onBobUpdate = () => { leakedToBob = true; };
+      bob.socket.on("settings:appearance:updated", onBobUpdate);
       const res = await request(env.app)
         .patch("/api/v1/users/appearance")
         .set("Cookie", cookies)
         .send({ theme: "nord" });
+      const event = await eventPromise;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      bob.socket.off("settings:appearance:updated", onBobUpdate);
 
       assert.equal(res.status, 200, `Expected 200, got ${res.status}: ${JSON.stringify(res.body)}`);
       assert.equal(res.body.success, true);
       assert.equal(res.body.data.theme, "nord");
       assert.equal(res.body.data.appearance.theme, "nord");
+      assert.equal(res.body.data.version, 1);
+      assert.equal(event.userId, String(alice.user._id));
+      assert.equal(event.version, res.body.data.version);
+      assert.equal(event.appearance.theme, "nord");
+      assert.ok(event.updatedAt);
+      assert.equal(leakedToBob, false);
       // Other settings must remain default
       assert.equal(res.body.data.fontSize, "md");
       assert.equal(res.body.data.bubbleStyle, "rounded");
@@ -175,6 +195,8 @@ async function runTests() {
       assert.equal(user.appearanceDensity, "compact");
       assert.equal(user.appearanceTimestamps, false);
       assert.equal(user.appearanceTimeFormat, "24h");
+      assert.equal(user.appearanceVersion, res.body.data.version);
+      assert.ok(user.appearanceUpdatedAt);
     });
 
     // 6. Normalization of cross-platform / mobile aliases
@@ -223,7 +245,7 @@ async function runTests() {
 
       assert.equal(res.status, 400);
       assert.equal(res.body.success, false);
-      assert.match(res.body.message, /Invalid value for "theme"/);
+      assert.match(res.body.message, /Invalid value for "theme"|Invalid option/);
     });
 
     // 8. Error handling: unknown field rejected
@@ -247,7 +269,7 @@ async function runTests() {
 
       assert.equal(res.status, 400);
       assert.equal(res.body.success, false);
-      assert.match(res.body.message, /must be a boolean/);
+      assert.match(res.body.message, /must be a boolean|expected boolean/);
     });
 
     // 10. Error handling: empty body rejected
