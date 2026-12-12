@@ -34,7 +34,7 @@ export const computeCollapseKey = ({ type, category, senderId, data = {} }) => {
 
 export const resolveAndroidChannelId = ({ category, type, priority }) => {
   if (priority === "urgent" || category === "call" || String(type || "").startsWith("call_")) {
-    return "chatty_calls_urgent";
+    return "chatty_calls_urgent_v2";
   }
   if (category === "security" || priority === "critical" || String(type || "").startsWith("security_")) {
     return "chatty_security_high";
@@ -43,6 +43,14 @@ export const resolveAndroidChannelId = ({ category, type, priority }) => {
   if (category === "contact" || category === "story") return "chatty_social";
   if (category === "message") return "chatty_messages_normal";
   return "chatty_system";
+};
+
+export const resolvePreferenceChannelId = (baseId, soundEnabled, vibrationEnabled) => {
+  const normalized = baseId === "chatty_calls_urgent" ? "chatty_calls_urgent_v2" : baseId;
+  const suffix = soundEnabled
+    ? vibrationEnabled ? "" : "_no_vibration"
+    : vibrationEnabled ? "_silent" : "_silent_no_vibration";
+  return `${normalized}${suffix}`;
 };
 
 export const registerPushEndpoint = async (userId, input = {}) => {
@@ -537,7 +545,7 @@ export const enqueueEphemeralPushUpdate = async ({
         body,
         data: { ...data, type, category: "call", collapseKey },
         collapseKey,
-        androidChannelId: "chatty_calls_urgent",
+        androidChannelId: "chatty_calls_urgent_v2",
         ttlSeconds,
         status: OUTBOX_STATUSES.PENDING,
         attemptCount: 0,
@@ -610,6 +618,16 @@ export const executeOutboxJob = async (jobDoc) => {
   }
 
   const nextAttempt = (jobDoc.attemptCount || 0) + 1;
+  const user = await User.findById(endpoint.userId)
+    .select("notificationSettings.soundEnabled notificationPreferences.vibrationEnabled")
+    .lean();
+  const soundEnabled = user?.notificationSettings?.soundEnabled !== false;
+  const vibrationEnabled = user?.notificationPreferences?.vibrationEnabled !== false;
+  const androidChannelId = resolvePreferenceChannelId(
+    jobDoc.androidChannelId || "chatty_system",
+    soundEnabled,
+    vibrationEnabled,
+  );
   let outcome;
 
   if (jobDoc.provider === PUSH_PROVIDERS.EXPO) {
@@ -619,7 +637,8 @@ export const executeOutboxJob = async (jobDoc) => {
       body: jobDoc.body,
       data: jobDoc.data,
       priority: jobDoc.priority,
-      channelId: jobDoc.androidChannelId,
+      channelId: androidChannelId,
+      sound: soundEnabled ? "default" : null,
       ttlSeconds: jobDoc.ttlSeconds,
     });
   } else if (jobDoc.provider === PUSH_PROVIDERS.FCM) {
@@ -630,10 +649,12 @@ export const executeOutboxJob = async (jobDoc) => {
       data: jobDoc.data,
       priority: jobDoc.priority,
       collapseKey: jobDoc.collapseKey,
-      androidChannelId: jobDoc.androidChannelId,
+      androidChannelId,
       ttlSeconds: jobDoc.ttlSeconds,
       platform: endpoint.platform,
       silentDataOnly: jobDoc.type === "call_ended" || jobDoc.type === "call_declined",
+      soundEnabled,
+      vibrationEnabled,
     });
   } else {
     outcome = await deliverWebPushEndpoint({

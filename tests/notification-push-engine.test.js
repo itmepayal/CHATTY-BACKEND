@@ -329,7 +329,7 @@ test("Notification Push Outbox Engine — Multi-Device FCM & Web Push, Active Su
     await processPendingOutboxBatch({ limit: 20 });
     assert.equal(fcmCaptures.length, 1);
     assert.equal(fcmCaptures[0].payload.message.android.priority, "HIGH");
-    assert.equal(fcmCaptures[0].payload.message.android.notification.channel_id, "chatty_calls_urgent");
+    assert.equal(fcmCaptures[0].payload.message.android.notification.channel_id, "chatty_calls_urgent_v2");
     assert.equal(webPushCaptures.length, 2);
     assert.equal(webPushCaptures[0].headers.Urgency, "high");
 

@@ -19,6 +19,7 @@ export const buildExpoPushMessage = ({
   data = {},
   priority = "high",
   channelId = "chatty_security_high",
+  sound = "default",
   ttlSeconds = 300,
 }) => {
   const isHigh =
@@ -28,7 +29,7 @@ export const buildExpoPushMessage = ({
     title: title || "Chatty",
     body: body || "",
     data: data && typeof data === "object" ? data : {},
-    sound: "default",
+    sound,
     priority: isHigh ? "high" : "normal",
     channelId: channelId || "chatty_security_high",
     ttl: Math.max(0, Number(ttlSeconds) || 300),
@@ -42,6 +43,7 @@ export const deliverExpoPushNotification = async ({
   data = {},
   priority = "high",
   channelId = "chatty_security_high",
+  sound = "default",
   ttlSeconds = 300,
 }) => {
   if (!token || !isExpoPushToken(token)) {
@@ -59,6 +61,7 @@ export const deliverExpoPushNotification = async ({
     data,
     priority,
     channelId,
+    sound,
     ttlSeconds,
   });
 

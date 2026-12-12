@@ -451,7 +451,7 @@ io.use(async (socket, next) => {
     }
 
     const user = await User.findById(decoded.id)
-      .select("fullName tokenVersion status role adminRole adminRoles")
+      .select("fullName avatar tokenVersion status role adminRole adminRoles")
       .lean();
 
     if (!user) {
@@ -561,6 +561,7 @@ io.use(async (socket, next) => {
 
     socket.data.userId = String(decoded.id);
     socket.data.fullName = user.fullName || decoded.fullName;
+    socket.data.avatar = user.avatar?.url || "";
     socket.data.sessionId = decoded.sessionId || null;
     socket.data.deviceId = effectiveDeviceId;
     socket.data.deviceVerified = Boolean(deviceVerified);

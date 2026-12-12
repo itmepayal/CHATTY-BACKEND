@@ -486,6 +486,8 @@ export function registerGroupCallHandlers(io, socket) {
               socketId: socket.id,
               fullName: profile.fullName,
               avatar: profile.avatar,
+              audio: true,
+              video: type === "video",
             },
           ],
         ]),
@@ -617,12 +619,16 @@ export function registerGroupCallHandlers(io, socket) {
           userId: uid,
           fullName: p.fullName,
           avatar: p.avatar,
+          audio: p.audio !== false,
+          video: typeof p.video === "boolean" ? p.video : call.type === "video",
         }));
 
         call.participants.set(userId, {
           socketId: socket.id,
           fullName: profile.fullName,
           avatar: profile.avatar,
+          audio: true,
+          video: call.type === "video",
         });
         userGroup.set(userId, gid);
         call.everJoined.add(userId);
@@ -672,6 +678,8 @@ export function registerGroupCallHandlers(io, socket) {
               hostId: call.hostId || call.startedBy,
               ...profile,
               avatar: canView ? profile.avatar : "",
+              audio: true,
+              video: call.type === "video",
             });
           }
         }
@@ -702,6 +710,8 @@ export function registerGroupCallHandlers(io, socket) {
           userId: uid,
           fullName: p.fullName,
           avatar: p.avatar,
+          audio: p.audio !== false,
+          video: typeof p.video === "boolean" ? p.video : call.type === "video",
         }));
 
       reply({
@@ -784,6 +794,11 @@ export function registerGroupCallHandlers(io, socket) {
     }
 
     const media = validateMediaPayload({ audio, video });
+    const participant = call.participants.get(userId);
+    if (participant) {
+      participant.audio = media.audio;
+      participant.video = media.video;
+    }
     for (const [uid, p] of call.participants) {
       if (uid !== userId) {
         io.to(p.socketId).emit(CALL_SOCKET_EVENTS.GCALL_MEDIA, {

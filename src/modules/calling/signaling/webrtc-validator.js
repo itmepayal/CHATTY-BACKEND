@@ -13,7 +13,8 @@ export const validateSdp = (desc, expectedType = null) => {
   if (typeof sdp !== "string" || !sdp.trim()) return null;
   if (sdp.length > CALL_LIMITS.MAX_SDP_SIZE) return null;
 
-  return { type, sdp: sdp.trim() };
+  // SDP is an opaque signaling payload; validation must not rewrite its bytes.
+  return { type, sdp };
 };
 
 /**

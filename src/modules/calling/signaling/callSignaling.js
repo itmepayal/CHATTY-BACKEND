@@ -27,6 +27,7 @@ import {
   sanitizeReason,
 } from "./webrtc-validator.js";
 import * as notificationService from "../../notifications/services/notification.service.js";
+import { PushEndpoint } from "../../notifications/models/push-endpoint.model.js";
 import { enqueueEphemeralPushUpdate } from "../../notifications/services/push-outbox.service.js";
 import { getPlatformSettings } from "../../admin/settings/settings.service.js";
 import Call from "../models/call.model.js";
@@ -684,7 +685,7 @@ export function registerCallHandlers(
         }
 
         const participants = await User.find({ _id: { $in: [userId, to] } })
-          .select("status fullName silenceUnknownCallers")
+          .select("status fullName avatar silenceUnknownCallers")
           .lean();
         const caller = participants.find((u) => String(u._id) === String(userId));
         const callee = participants.find((u) => String(u._id) === String(to));
@@ -692,7 +693,20 @@ export function registerCallHandlers(
           return reply({ ok: false, reason: "not-allowed" });
         }
 
-        if (!isUserOnline(to)) return reply({ ok: false, reason: "offline" });
+        const calleeOnline = isUserOnline(to);
+        let calleePushReachable = false;
+        if (!calleeOnline && mongoose.connection.readyState === 1) {
+          calleePushReachable = Boolean(
+            await PushEndpoint.exists({
+              userId: to,
+              isActive: true,
+              isRevoked: false,
+            }),
+          );
+        }
+        if (!calleeOnline && !calleePushReachable) {
+          return reply({ ok: false, reason: "offline" });
+        }
 
         try {
           await assertCanMessage(userId, to);
@@ -759,6 +773,9 @@ export function registerCallHandlers(
           stateVersion: 1,
           callerSocketId: socket.id,
           receiverSocketId: null,
+          callerName: socket.data?.fullName || caller.fullName || "User",
+          callerAvatar: isSilenced ? "" : socket.data?.avatar || caller.avatar?.url || "",
+          pushWakeup: !calleeOnline && calleePushReachable,
           startedAt,
           answeredAt: null,
           lastHeartbeatAt: startedAt,
@@ -825,15 +842,20 @@ export function registerCallHandlers(
           io.to(to).emit(CALL_SOCKET_EVENTS.CALL_WAITING, {
             callId,
             from: userId,
-            fromName: socket.data?.fullName || "User",
-            avatar: socket.data?.avatar || "",
+            fromName: socket.data?.fullName || caller.fullName || "User",
+            avatar: socket.data?.avatar || caller.avatar?.url || "",
             type,
           });
-        } else {
+        } else if (calleeOnline) {
           io.to(to).emit(CALL_SOCKET_EVENTS.CALL_INCOMING, {
             callId,
             from: userId,
-            fromName: socket.data?.fullName || "User",
+            fromName: isSilenced
+              ? "Incoming call"
+              : socket.data?.fullName || caller.fullName || "User",
+            avatar: isSilenced
+              ? ""
+              : socket.data?.avatar || caller.avatar?.url || "",
             type,
             silenced: isSilenced,
           });
@@ -862,6 +884,7 @@ export function registerCallHandlers(
               callId,
               callerId: userId,
               callerName: isSilenced ? null : socket.data?.fullName || caller.fullName || "User",
+              callerAvatar: isSilenced ? "" : socket.data?.avatar || caller.avatar?.url || "",
               callType: type,
               isVideo: type === "video",
               silenced: isSilenced,
@@ -1325,6 +1348,10 @@ export function registerCallHandlers(
 
       const callState = {
         callId: call.callId,
+        callerId: String(call.callerId),
+        receiverId: String(call.receiverId),
+        callerName: call.callerName || "User",
+        callerAvatar: call.callerAvatar || "",
         state: call.state,
         stateVersion: call.stateVersion,
         heldBy: call.heldBy,
@@ -1333,6 +1360,7 @@ export function registerCallHandlers(
         holdStateVersion: call.holdStateVersion || 0,
         isHeld: call.state === CALL_LIFECYCLE_STATE.HELD,
         type: call.type,
+        startedAt: call.startedAt ? new Date(call.startedAt).toISOString() : null,
         activeDurationSec: calculateActiveDurationSec(call),
         totalHoldDurationSec: calculateTotalHoldDurationSec(call),
         currentHoldDurationSec: calculateCurrentHoldDurationSec(call),
@@ -1949,7 +1977,8 @@ export function registerCallHandlers(
         });
       } else if (
         call.receiverId === userId &&
-        call.state === CALL_LIFECYCLE_STATE.RINGING
+        call.state === CALL_LIFECYCLE_STATE.RINGING &&
+        !call.pushWakeup
       ) {
         try {
           const remainingSockets = await io.in(String(userId)).fetchSockets();

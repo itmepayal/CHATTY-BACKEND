@@ -596,6 +596,9 @@ async function runCallingTests() {
       const peerJoined = await alicePeerJoinedPromise;
       assert(peerJoined.callId === activeGCallId, "Alice got peer-joined");
       assert(String(peerJoined.userId) === String(bob.user._id), "Bob is the joined peer");
+      assert(peerJoined.audio === true && peerJoined.video === false, "Join event includes initial audio/video state");
+      const alicePeer = joinRes.peers.find((p) => String(p.userId) === String(alice.user._id));
+      assert(alicePeer.audio === true && alicePeer.video === false, "Join acknowledgement includes initial peer media state");
     });
 
     await testCase("[Group Calling] Signaling and media between participants", async () => {
@@ -616,11 +619,20 @@ async function runCallingTests() {
       const mediaPromise = waitForEvent(bob.socket, "gcall:media");
       alice.socket.emit("gcall:media", {
         callId: activeGCallId,
-        audio: true,
+        audio: false,
         video: false,
       });
       const receivedMedia = await mediaPromise;
-      assert(receivedMedia.callId === activeGCallId && receivedMedia.video === false, "Media toggle received");
+      assert(receivedMedia.callId === activeGCallId && receivedMedia.audio === false && receivedMedia.video === false, "Media toggle received");
+
+      const bobPeerLeftPromise = waitForEvent(bob.socket, "gcall:peer-left");
+      const charlieJoin = await emitWithAck(charlie.socket, "gcall:join", { groupId });
+      assert(charlieJoin.ok === true, "Third member joins the group call");
+      const mutedAlice = charlieJoin.peers.find((p) => String(p.userId) === String(alice.user._id));
+      assert(mutedAlice.audio === false, "New joiner receives current peer mute state");
+      charlie.socket.emit("gcall:leave", { callId: activeGCallId });
+      const charlieLeft = await bobPeerLeftPromise;
+      assert(String(charlieLeft.userId) === String(charlie.user._id), "Temporary test participant leaves cleanly");
     });
 
     await testCase("[Group Calling] Participant leaves -> peer receives peer-left", async () => {

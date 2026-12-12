@@ -137,6 +137,8 @@ export const buildFcmMessage = ({
   ttlSeconds = 86400,
   platform = "android",
   silentDataOnly = false,
+  soundEnabled = true,
+  vibrationEnabled = true,
 }) => {
   const isUrgentOrHigh =
     priority === "urgent" || priority === "critical" || priority === "high";
@@ -168,8 +170,8 @@ export const buildFcmMessage = ({
     message.android.notification = {
       channel_id: androidChannelId || "chatty_messages_normal",
       ...(collapseKey ? { tag: String(collapseKey).slice(0, 64) } : {}),
-      default_sound: true,
-      default_vibrate_timings: true,
+      ...(soundEnabled ? { default_sound: true } : {}),
+      ...(vibrationEnabled ? { default_vibrate_timings: true } : {}),
       notification_priority:
         priority === "urgent" || priority === "critical"
           ? "PRIORITY_MAX"
@@ -189,7 +191,10 @@ export const buildFcmMessage = ({
         aps: {
           ...(silentDataOnly
             ? { "content-available": 1 }
-            : { alert: { title: title || "Chatty", body: body || "" }, sound: "default" }),
+            : {
+                alert: { title: title || "Chatty", body: body || "" },
+                ...(soundEnabled ? { sound: "default" } : {}),
+              }),
           ...(priority === "urgent" || priority === "critical"
             ? { "interruption-level": "time-sensitive" }
             : {}),
